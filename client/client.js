@@ -330,9 +330,22 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.value }, children))
     }
 
-    function formFrom(config) {
+    /**
+     * 表单初值：配置里没写 Gist 时回填当前实际生效的登记。
+     *
+     * Gist 一般由插件首次上报时自动创建并记在本机状态里，配置项一直是空的；表单如果只读配置，
+     * 用户就会看到「Gist 链接 / Gist ID」两栏空白，像是配置丢了。
+     *
+     * @param {object} config 配置视图。
+     * @param {object} [status] 状态视图，取其中的 gist（id/url）。
+     * @returns {Record<string, string|boolean>} 表单初值。
+     */
+    function formFrom(config, status) {
       const form = {}
       for (const key of FIELD_ORDER) form[key] = config[key] === undefined ? '' : String(config[key])
+      const effective = (status && status.gist) || {}
+      if (!form.gistId && effective.id) form.gistId = String(effective.id)
+      if (!form.gistUrl && effective.url) form.gistUrl = String(effective.url)
       form.autoPublish = config.autoPublish !== false
       return form
     }
@@ -356,7 +369,7 @@ window.__ModuleLoader__.load({
           setStatus(data.status)
           setConfig(data.config)
           setForm((current) => {
-            const next = current ?? formFrom(data.config)
+            const next = current ?? formFrom(data.config, data.status)
             cache.form = next
             return next
           })
