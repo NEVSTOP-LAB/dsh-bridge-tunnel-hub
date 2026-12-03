@@ -798,6 +798,38 @@ window.__ModuleLoader__.load({
           }, (owner = {}) => h(DevicesIcon, { size: owner.size ?? 16 }))),
           'bridge-tunnel-hub: devices sidebar entry',
         )
+
+        // 设置页保留同一份配置：升级后原来的入口仍在，设备页下半部分也能改，两处是同一个组件、同一份数据。
+        ctx.effect(
+          () => ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: 'bridge-tunnel-hub',
+            order: 26,
+            label: () => t('title'),
+            locale: LOCALE_NS,
+          }, (props) => h(SettingsPage, { ...props, t }))),
+          'bridge-tunnel-hub: settings section',
+        )
+
+        ctx.effect(
+          () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+            name: 'settings.section.icon',
+            id: 'bridge-tunnel-hub',
+            order: 26,
+          }, (props) => h('svg', {
+            viewBox: '0 0 24 24',
+            width: (props && props.size) || 16,
+            height: (props && props.size) || 16,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.6,
+            strokeLinecap: 'round',
+            'aria-hidden': true,
+          },
+          h('circle', { cx: 12, cy: 12, r: 3.2 }),
+          h('path', { d: 'M12 8.8V4M12 15.2V20M8.8 12H4M15.2 12H20' })))),
+          'bridge-tunnel-hub: settings icon',
+        )
       },
     }
   },
