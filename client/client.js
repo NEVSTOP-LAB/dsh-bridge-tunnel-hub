@@ -25,6 +25,9 @@ window.__ModuleLoader__.load({
     const LOG_HOURS = 24
     const REFRESH_MS = 15000
 
+    // 页面缓存：再次进入先显示上次的数据，刷新结果覆盖它，避免每次都是空白等待。
+    const cache = { devices: null, status: null, config: null, form: null, logs: [] }
+
     const zh = {
       title: '隧道地址汇总',
       intro: '把本机 dsh-bridge 的公网隧道地址写进一个 Gist，并在这里手动刷新、改配置、看运行日志。',
@@ -70,7 +73,7 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
       navDevices: '设备',
-      devicesIntro: '汇总里的每台机器都在这里。点一台设备会在新窗口打开它的 DSH；本机直连时可以保存该设备的免密 token，之后一键进入，不用再输访问密码。',
+      devicesIntro: '上面是汇总里的远程设备，点「连接」在新窗口打开它；下面这台机器的隧道状态、配置与运行日志都放在这里。',
       localSection: '本机',
       remoteSection: '远程设备',
       openLocal: '打开本机',
@@ -143,7 +146,7 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
       navDevices: 'Devices',
-      devicesIntro: 'Every machine in the registry is listed here. Opening one starts its DSH in a new window; on this machine you can save that device\'s passwordless token so later opens skip the login page.',
+      devicesIntro: 'Remote devices from the registry are listed above; Connect opens one in a new window. This machine\'s tunnel status, configuration and logs are below.',
       localSection: 'This machine',
       remoteSection: 'Remote devices',
       openLocal: 'Open this machine',
@@ -328,21 +331,28 @@ window.__ModuleLoader__.load({
     }
 
     function SettingsPage(_props) {
-      const [status, setStatus] = useState(null)
-      const [config, setConfig] = useState(null)
-      const [form, setForm] = useState(null)
-      const [logs, setLogs] = useState([])
+      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
+      const signal = (_props && Number.isFinite(_props.signal)) ? _props.signal : 0
+
+      const [status, setStatus] = useState(cache.status)
+      const [config, setConfig] = useState(cache.config)
+      const [form, setForm] = useState(cache.form)
+      const [logs, setLogs] = useState(cache.logs)
       const [busy, setBusy] = useState('')
       const [message, setMessage] = useState(null)
-
-      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
 
       const loadStatus = useCallback(async () => {
         try {
           const data = await api(API.status)
+          cache.status = data.status
+          cache.config = data.config
           setStatus(data.status)
           setConfig(data.config)
-          setForm((current) => current ?? formFrom(data.config))
+          setForm((current) => {
+            const next = current ?? formFrom(data.config)
+            cache.form = next
+            return next
+          })
         } catch (error) {
           setMessage({ kind: 'error', text: t('loadFailed') + (error && error.message ? error.message : String(error)) })
         }
@@ -351,7 +361,8 @@ window.__ModuleLoader__.load({
       const loadLogs = useCallback(async () => {
         try {
           const data = await api(`${API.logs}?hours=${LOG_HOURS}&limit=300`)
-          setLogs(Array.isArray(data.entries) ? data.entries : [])
+          cache.logs = Array.isArray(data.entries) ? data.entries : []
+          setLogs(cache.logs)
         } catch {
           // 日志读取失败不打断页面
         }
@@ -360,6 +371,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         void loadStatus()
         void loadLogs()
+      }, [loadStatus, loadLogs, signal])
+
+      useEffect(() => {
         const timer = setInterval(() => {
           void loadStatus()
           void loadLogs()
@@ -547,19 +561,22 @@ window.__ModuleLoader__.load({
 
     function DevicesPanel(_props) {
       const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
-      const [data, setData] = useState(null)
+      const [data, setData] = useState(cache.devices)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
       const [note, setNote] = useState(null)
       const [editing, setEditing] = useState('')
       const [draft, setDraft] = useState('')
       const [saving, setSaving] = useState(false)
+      const [signal, setSignal] = useState(0)
 
       const load = useCallback(async (probe) => {
         setBusy(true)
         setError(null)
         try {
-          setData(await api(`${API.devices}?probe=${probe ? '1' : '0'}`))
+          const next = await api(`${API.devices}?probe=${probe ? '1' : '0'}`)
+          cache.devices = next
+          setData(next)
         } catch (failure) {
           setError(failure && failure.message ? failure.message : String(failure))
         } finally {
@@ -569,8 +586,12 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { void load(true) }, [load])
 
+      const refreshAll = useCallback(() => {
+        setSignal((value) => value + 1)
+        void load(true)
+      }, [load])
+
       const machines = (data && Array.isArray(data.machines)) ? data.machines : []
-      const local = machines.filter((machine) => machine.self)
       const remote = machines.filter((machine) => !machine.self)
       const canUseToken = Boolean(data && data.localDirect)
 
@@ -676,28 +697,38 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { style: styles.page },
-        h('div', { style: styles.sectionTitle }, t('title')),
+        h('style', null,
+          '@keyframes dsh-hub-spin{to{transform:rotate(360deg)}}.dsh-hub-spin{animation:dsh-hub-spin .9s linear infinite}'),
+
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+          h('div', { style: styles.sectionTitle }, t('navDevices')),
+          h('button', {
+            type: 'button',
+            style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px' },
+            disabled: busy,
+            title: t('refresh'),
+            onClick: refreshAll,
+          },
+          h('svg', {
+            className: busy ? 'dsh-hub-spin' : '',
+            viewBox: '0 0 24 24',
+            width: 15,
+            height: 15,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            'aria-hidden': true,
+          },
+          h('path', { d: 'M20 12a8 8 0 1 1-2.34-5.66' }),
+          h('path', { d: 'M20 4v5h-5' })),
+          h('span', null, busy ? t('refreshing') : t('refresh')))),
+
         h('div', { style: styles.intro }, t('devicesIntro')),
 
         error ? h('div', { style: { ...styles.message, color: 'var(--dsw-alias-state-error-primary)' } }, `${t('devicesWarning')}${error}`) : null,
         !canUseToken && data ? h('div', { style: styles.hint }, t('localOnlyHint')) : null,
 
-        h('div', { style: deviceStyles.sectionTitle }, t('localSection')),
-        local.length > 0
-          ? h('div', { style: deviceStyles.row },
-              h('div', { style: deviceStyles.rowMain },
-                h('div', { style: deviceStyles.name }, h('span', null, local[0].name)),
-                h('div', { style: deviceStyles.meta }, local[0].url)),
-              h('button', {
-                type: 'button',
-                style: styles.button,
-                onClick: () => window.open(window.location.origin + '/', '_blank', 'noopener'),
-              }, t('openLocal')))
-          : h('div', { style: styles.hint }, busy ? t('refreshing') : t('neverSeen')),
-
-        h('div', { style: deviceStyles.divider }),
-
-        h('div', { style: deviceStyles.sectionTitle }, t('remoteSection')),
         remote.length > 0
           ? remote.map(deviceRow)
           : h('div', { style: styles.hint }, data ? t('devicesEmpty') : t('refreshing')),
@@ -711,13 +742,7 @@ window.__ModuleLoader__.load({
 
         h('div', { style: deviceStyles.divider }),
 
-        h('div', { style: styles.actions },
-          h('button', {
-            type: 'button',
-            style: styles.button,
-            disabled: busy,
-            onClick: () => { void load(true) },
-          }, busy ? t('refreshing') : t('refresh'))))
+        h(SettingsPage, { t, signal }))
     }
 
     function DevicesIcon(props) {
@@ -762,37 +787,6 @@ window.__ModuleLoader__.load({
             locale: LOCALE_NS,
           }, (owner = {}) => h(DevicesIcon, { size: owner.size ?? 16 }))),
           'bridge-tunnel-hub: devices sidebar entry',
-        )
-
-        ctx.effect(
-          () => ctx.slots.inject('settings.section', () => ctx.slots.register({
-            name: 'settings.section',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-            label: () => t('title'),
-            locale: LOCALE_NS,
-          }, (props) => h(SettingsPage, { ...props, t }))),
-          'bridge-tunnel-hub: settings section',
-        )
-
-        ctx.effect(
-          () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
-            name: 'settings.section.icon',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-          }, (props) => h('svg', {
-            viewBox: '0 0 24 24',
-            width: (props && props.size) || 16,
-            height: (props && props.size) || 16,
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 1.6,
-            strokeLinecap: 'round',
-            'aria-hidden': true,
-          },
-          h('circle', { cx: 12, cy: 12, r: 3.2 }),
-          h('path', { d: 'M12 8.8V4M12 15.2V20M8.8 12H4M15.2 12H20' })))),
-          'bridge-tunnel-hub: settings icon',
         )
       },
     }
