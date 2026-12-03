@@ -17,7 +17,11 @@ window.__ModuleLoader__.load({
       logs: '/__dsh-bridge-tunnel-hub/logs',
       publish: '/__dsh-bridge-tunnel-hub/publish',
       config: '/__dsh-bridge-tunnel-hub/config',
+      devices: '/__dsh-bridge-tunnel-hub/devices',
+      deviceToken: '/__dsh-bridge-tunnel-hub/devices/token',
+      deviceOpen: '/__dsh-bridge-tunnel-hub/devices/open',
     }
+    const PANEL_ID = 'bridge-tunnel-hub-devices'
     const LOG_HOURS = 24
     const REFRESH_MS = 15000
 
@@ -65,6 +69,33 @@ window.__ModuleLoader__.load({
       field_manualUrl: '手动地址（兜底）',
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
+      navDevices: '设备',
+      devicesIntro: '汇总里的每台机器都在这里。点一台设备会在新窗口打开它的 DSH；本机直连时可以保存该设备的免密 token，之后一键进入，不用再输访问密码。',
+      localSection: '本机',
+      remoteSection: '远程设备',
+      openLocal: '打开本机',
+      devicesEmpty: '汇总里还没有其它机器：等另一台机器上报后会自动出现。',
+      devicesWarning: '读取汇总失败：',
+      lastSeen: '上次在线',
+      neverSeen: '未记录',
+      online: '在线',
+      offline: '离线',
+      unknownState: '未探活',
+      staleHint: '可能离线',
+      connect: '连接',
+      tokenSet: '已免密',
+      tokenSetHint: '已保存免密 token，点「连接」直接进入；可以重新设置或清除。',
+      setToken: '免密…',
+      tokenTitle: '粘贴「{name}」的免密链接',
+      tokenHint: '在该设备的 dsh-bridge 设置页复制「免密链接」（含 ?auth=），或直接粘贴 dsh_ 开头的 token。只保存在本机，不进 Gist，也不回传到页面。',
+      tokenPlaceholder: 'https://xxx.trycloudflare.com/?auth=dsh_…',
+      saveToken: '保存并校验',
+      clearToken: '清除免密',
+      tokenSaved: '已保存，之后点「连接」即可免密进入',
+      tokenCleared: '已清除免密 token',
+      tokenNotNeeded: '该设备没有开启访问认证，不需要免密 token',
+      localOnlyHint: '免密连接只能在本机直连时设置；经隧道访问时点「连接」只会打开登录页。',
+      refreshing: '正在刷新…',
     }
 
     const en = {
@@ -111,6 +142,33 @@ window.__ModuleLoader__.load({
       field_manualUrl: 'Manual address (fallback)',
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
+      navDevices: 'Devices',
+      devicesIntro: 'Every machine in the registry is listed here. Opening one starts its DSH in a new window; on this machine you can save that device\'s passwordless token so later opens skip the login page.',
+      localSection: 'This machine',
+      remoteSection: 'Remote devices',
+      openLocal: 'Open this machine',
+      devicesEmpty: 'No other machine in the registry yet; it appears after that machine publishes.',
+      devicesWarning: 'Registry read failed: ',
+      lastSeen: 'Last seen',
+      neverSeen: 'not recorded',
+      online: 'online',
+      offline: 'offline',
+      unknownState: 'not probed',
+      staleHint: 'may be offline',
+      connect: 'Connect',
+      tokenSet: 'Passwordless',
+      tokenSetHint: 'A passwordless token is saved; Connect enters directly. You can replace or clear it.',
+      setToken: 'Token…',
+      tokenTitle: 'Paste the passwordless link for "{name}"',
+      tokenHint: 'Copy the passwordless link (with ?auth=) from that device\'s dsh-bridge settings, or paste the dsh_ token itself. Stored only on this machine, never in the gist or the page.',
+      tokenPlaceholder: 'https://xxx.trycloudflare.com/?auth=dsh_…',
+      saveToken: 'Save and verify',
+      clearToken: 'Clear token',
+      tokenSaved: 'Saved; Connect now enters without a password',
+      tokenCleared: 'Passwordless token cleared',
+      tokenNotNeeded: 'That device has access authentication off; no token is needed',
+      localOnlyHint: 'Passwordless tokens can only be saved from this machine directly; over the tunnel Connect just opens the login page.',
+      refreshing: 'Refreshing…',
     }
 
     const FIELD_ORDER = [
@@ -450,11 +508,261 @@ window.__ModuleLoader__.load({
             : null))
     }
 
+    const deviceStyles = {
+      row: {
+        display: 'grid',
+        gridTemplateColumns: '1fr auto',
+        gap: 8,
+        alignItems: 'center',
+        padding: '10px 12px',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        borderRadius: 8,
+        background: 'var(--dsw-alias-bg-layer-1)',
+      },
+      rowMain: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 },
+      name: { fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+      meta: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11, lineHeight: 1.5, wordBreak: 'break-all' },
+      badge: { fontSize: 11, padding: '1px 7px', borderRadius: 999, border: '1px solid currentColor', lineHeight: 1.6 },
+      badgeOn: { color: 'var(--dsw-alias-state-success-primary)' },
+      badgeOff: { color: 'var(--dsw-alias-state-error-primary)' },
+      badgeUnknown: { color: 'var(--dsw-alias-label-secondary)' },
+      divider: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '4px 0' },
+      sectionTitle: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginTop: 4 },
+      editBox: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: '10px 12px',
+        border: '1px dashed var(--dsw-alias-border-l2)',
+        borderRadius: 8,
+      },
+    }
+
+    function deviceBadge(machine, t) {
+      if (machine.stale === true) return { text: `${t('offline')} · ${t('staleHint')}`, style: deviceStyles.badgeOff }
+      if (machine.reachable === true) return { text: t('online'), style: deviceStyles.badgeOn }
+      if (machine.reachable === false) return { text: t('offline'), style: deviceStyles.badgeOff }
+      return { text: t('unknownState'), style: deviceStyles.badgeUnknown }
+    }
+
+    function DevicesPanel(_props) {
+      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
+      const [data, setData] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      const [note, setNote] = useState(null)
+      const [editing, setEditing] = useState('')
+      const [draft, setDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+
+      const load = useCallback(async (probe) => {
+        setBusy(true)
+        setError(null)
+        try {
+          setData(await api(`${API.devices}?probe=${probe ? '1' : '0'}`))
+        } catch (failure) {
+          setError(failure && failure.message ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+
+      useEffect(() => { void load(true) }, [load])
+
+      const machines = (data && Array.isArray(data.machines)) ? data.machines : []
+      const local = machines.filter((machine) => machine.self)
+      const remote = machines.filter((machine) => !machine.self)
+      const canUseToken = Boolean(data && data.localDirect)
+
+      const connect = useCallback((machine) => {
+        const path = (machine.tokenConfigured && canUseToken)
+          ? `${API.deviceOpen}?name=${encodeURIComponent(machine.name)}`
+          : machine.url
+        window.open(path, '_blank', 'noopener')
+      }, [canUseToken])
+
+      const saveToken = useCallback(async (machine) => {
+        setSaving(true)
+        setNote(null)
+        try {
+          const result = await api(API.deviceToken, {
+            method: 'POST',
+            body: JSON.stringify({ name: machine.name, secret: draft }),
+          })
+          setNote({ kind: 'ok', text: result.saved === false ? (result.warning || t('tokenNotNeeded')) : t('tokenSaved') })
+          setEditing('')
+          setDraft('')
+          await load(false)
+        } catch (failure) {
+          setNote({ kind: 'error', text: failure && failure.message ? failure.message : String(failure) })
+        } finally {
+          setSaving(false)
+        }
+      }, [draft, load, t])
+
+      const clearToken = useCallback(async (machine) => {
+        setSaving(true)
+        setNote(null)
+        try {
+          await api(`${API.deviceToken}?name=${encodeURIComponent(machine.name)}`, { method: 'DELETE' })
+          setNote({ kind: 'ok', text: t('tokenCleared') })
+          await load(false)
+        } catch (failure) {
+          setNote({ kind: 'error', text: failure && failure.message ? failure.message : String(failure) })
+        } finally {
+          setSaving(false)
+        }
+      }, [load, t])
+
+      function deviceRow(machine) {
+        const badge = deviceBadge(machine, t)
+        const editingThis = editing === machine.name
+        return h('div', { key: machine.name, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { style: deviceStyles.row },
+            h('div', { style: deviceStyles.rowMain },
+              h('div', { style: deviceStyles.name },
+                h('span', null, machine.name),
+                h('span', { style: { ...deviceStyles.badge, ...badge.style } }, badge.text),
+                machine.tokenConfigured ? h('span', { style: { ...deviceStyles.badge, ...deviceStyles.badgeOn } }, t('tokenSet')) : null),
+              h('div', { style: deviceStyles.meta },
+                machine.updatedAt
+                  ? `${t('lastSeen')}: ${formatTime(machine.updatedAt)}（${formatAge(machine.updatedAt, t) || t('neverSeen')}）`
+                  : `${t('lastSeen')}: ${t('neverSeen')}`),
+              h('div', { style: deviceStyles.meta }, machine.url)),
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+              h('button', {
+                type: 'button',
+                style: styles.primaryButton,
+                onClick: () => connect(machine),
+              }, t('connect')),
+              canUseToken
+                ? h('button', {
+                    type: 'button',
+                    style: styles.button,
+                    onClick: () => {
+                      setEditing(editingThis ? '' : machine.name)
+                      setDraft('')
+                      setNote(null)
+                    },
+                  }, editingThis ? t('cancel') : t('setToken'))
+                : null,
+              canUseToken && machine.tokenConfigured
+                ? h('button', {
+                    type: 'button',
+                    style: styles.button,
+                    disabled: saving,
+                    onClick: () => { void clearToken(machine) },
+                  }, t('clearToken'))
+                : null)),
+          editingThis
+            ? h('div', { style: deviceStyles.editBox },
+                h('div', { style: styles.label }, t('tokenTitle').replace('{name}', machine.name)),
+                h('div', { style: styles.hint }, t('tokenHint')),
+                h('input', {
+                  style: styles.input,
+                  type: 'text',
+                  value: draft,
+                  placeholder: t('tokenPlaceholder'),
+                  onChange: (event) => setDraft(event.target.value),
+                }),
+                h('div', { style: styles.actions },
+                  h('button', {
+                    type: 'button',
+                    style: styles.primaryButton,
+                    disabled: saving || draft.trim() === '',
+                    onClick: () => { void saveToken(machine) },
+                  }, saving ? t('saving') : t('saveToken'))))
+            : null)
+      }
+
+      return h('div', { style: styles.page },
+        h('div', { style: styles.sectionTitle }, t('title')),
+        h('div', { style: styles.intro }, t('devicesIntro')),
+
+        error ? h('div', { style: { ...styles.message, color: 'var(--dsw-alias-state-error-primary)' } }, `${t('devicesWarning')}${error}`) : null,
+        !canUseToken && data ? h('div', { style: styles.hint }, t('localOnlyHint')) : null,
+
+        h('div', { style: deviceStyles.sectionTitle }, t('localSection')),
+        local.length > 0
+          ? h('div', { style: deviceStyles.row },
+              h('div', { style: deviceStyles.rowMain },
+                h('div', { style: deviceStyles.name }, h('span', null, local[0].name)),
+                h('div', { style: deviceStyles.meta }, local[0].url)),
+              h('button', {
+                type: 'button',
+                style: styles.button,
+                onClick: () => window.open(window.location.origin + '/', '_blank', 'noopener'),
+              }, t('openLocal')))
+          : h('div', { style: styles.hint }, busy ? t('refreshing') : t('neverSeen')),
+
+        h('div', { style: deviceStyles.divider }),
+
+        h('div', { style: deviceStyles.sectionTitle }, t('remoteSection')),
+        remote.length > 0
+          ? remote.map(deviceRow)
+          : h('div', { style: styles.hint }, data ? t('devicesEmpty') : t('refreshing')),
+
+        note ? h('div', {
+          style: {
+            ...styles.message,
+            color: note.kind === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-state-success-primary)',
+          },
+        }, note.text) : null,
+
+        h('div', { style: deviceStyles.divider }),
+
+        h('div', { style: styles.actions },
+          h('button', {
+            type: 'button',
+            style: styles.button,
+            disabled: busy,
+            onClick: () => { void load(true) },
+          }, busy ? t('refreshing') : t('refresh'))))
+    }
+
+    function DevicesIcon(props) {
+      const size = (props && props.size) || 16
+      return h('svg', {
+        viewBox: '0 0 24 24',
+        width: size,
+        height: size,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+      },
+      h('rect', { x: 3, y: 4.5, width: 18, height: 11.5, rx: 2 }),
+      h('path', { d: 'M9 20h6M12 16v4' }))
+    }
+
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
         const t = ctx.locale.bind(LOCALE_NS)
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'bridge-tunnel-hub: dictionaries')
+
+        ctx.effect(
+          () => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main',
+            key: PANEL_ID,
+            locale: LOCALE_NS,
+            inject: () => ({ t }),
+          }, (props) => h(DevicesPanel, { ...props, t }))),
+          'bridge-tunnel-hub: devices panel',
+        )
+
+        ctx.effect(
+          () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: PANEL_ID,
+            order: 40,
+            label: () => t('navDevices'),
+            locale: LOCALE_NS,
+          }, (owner = {}) => h(DevicesIcon, { size: owner.size ?? 16 }))),
+          'bridge-tunnel-hub: devices sidebar entry',
+        )
 
         ctx.effect(
           () => ctx.slots.inject('settings.section', () => ctx.slots.register({
