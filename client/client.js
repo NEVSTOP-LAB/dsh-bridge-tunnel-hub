@@ -245,6 +245,13 @@ window.__ModuleLoader__.load({
         flexDirection: 'column',
         gap: 12,
       },
+      // 状态与配置：横向够宽并排，窄了自动上下；完全交给宽度决定，不监听窗口尺寸。
+      cardGrid: {
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+        gap: 20,
+        alignItems: 'start',
+      },
       sectionTitle: {
         fontSize: 13,
         fontWeight: 600,
@@ -437,6 +444,7 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.sectionTitle }, t('title')),
         h('div', { style: styles.intro }, t('intro')),
 
+        h('div', { style: styles.cardGrid },
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('status')),
           h(ValueRow, { label: t('machine') }, (status.machine && status.machine.name) || ''),
@@ -504,6 +512,8 @@ window.__ModuleLoader__.load({
               disabled: busy === 'save',
               onClick: () => { void saveConfig() },
             }, busy === 'save' ? t('saving') : t('save')))),
+
+        ),
 
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('logs')),
