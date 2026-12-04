@@ -17,9 +17,62 @@ window.__ModuleLoader__.load({
       logs: '/__dsh-bridge-tunnel-hub/logs',
       publish: '/__dsh-bridge-tunnel-hub/publish',
       config: '/__dsh-bridge-tunnel-hub/config',
+      devices: '/__dsh-bridge-tunnel-hub/devices',
+      deviceToken: '/__dsh-bridge-tunnel-hub/devices/token',
+      deviceOpen: '/__dsh-bridge-tunnel-hub/devices/open',
     }
+    const PANEL_ID = 'bridge-tunnel-hub-devices'
     const LOG_HOURS = 24
     const REFRESH_MS = 15000
+
+    // 页面缓存：再次进入先显示上次的数据，刷新结果覆盖它，避免每次都是空白等待。
+    const cache = { devices: null, status: null, config: null, form: null, logs: [] }
+
+    const PLUGIN_PACKAGE = 'dsh-bridge-tunnel-hub'
+    const PLUGIN_REPO = 'NEVSTOP-LAB/dsh-bridge-tunnel-hub'
+    const PLUGIN_GIT_SPEC = 'git+https://github.com/NEVSTOP-LAB/dsh-bridge-tunnel-hub.git'
+
+    /** 宿主插件管理接口；没注入时更新检查只显示版本与结果。 */
+    let pluginManagerApi = null
+
+    /** `v1.2.3` → [1,2,3]；不是三段版本时返回 null。 */
+    function parseSemver(value) {
+      const text = typeof value === 'string' ? value.trim() : ''
+      const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(text)
+      return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])]
+    }
+
+    function compareSemver(left, right) {
+      if (left === null) return -1
+      if (right === null) return 1
+      for (let index = 0; index < 3; index += 1) {
+        if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1
+      }
+      return 0
+    }
+
+    /** 宿主接口把每次调用包成 `{ ok, value }`；失败按 error.message 抛出。 */
+    function unwrapRemoteResult(answer) {
+      if (answer === null || typeof answer !== 'object' || !('ok' in answer)) return answer
+      if (answer.ok === true) return answer.value
+      const error = answer.error
+      const message = error !== null && typeof error === 'object' && typeof error.message === 'string' ? error.message.trim() : ''
+      throw new Error(message === '' ? 'update failed' : message)
+    }
+
+    /** 从 tags/releases 里挑出版本号最高的一个：tags 取 name，releases 取 tag_name 并跳过草稿。 */
+    function newestVersionName(items, pick) {
+      const names = Array.isArray(items)
+        ? items.map((item) => (item !== null && item !== undefined ? pick(item) : '')).filter((name) => typeof name === 'string' && parseSemver(name) !== null)
+        : []
+      names.sort((left, right) => compareSemver(parseSemver(right), parseSemver(left)))
+      return names.length > 0 ? names[0] : ''
+    }
+
+    /** 把 `{tag}` 这类占位符替换成实际值。 */
+    function fill(template, vars) {
+      return String(template).replace(/\{(\w+)\}/g, (match, key) => (vars && vars[key] !== undefined ? String(vars[key]) : match))
+    }
 
     const zh = {
       title: '隧道地址汇总',
@@ -65,6 +118,48 @@ window.__ModuleLoader__.load({
       field_manualUrl: '手动地址（兜底）',
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
+      navDevices: '设备',
+      updateUnknown: '版本未知',
+      updateCheck: '检查更新',
+      updateChecking: '检查中…',
+      updateUpToDate: '已是最新',
+      updateAvailable: '有新版 {tag}',
+      updateApplyRelease: '更新到 release {tag}',
+      updateApplyTag: '更新到 tag {tag}',
+      updateApplyVersion: '更新到 {tag}',
+      updatePartRelease: 'release {tag}',
+      updatePartTag: 'tag {tag}',
+      updateUpdating: '更新中…',
+      updateInstalled: '已装 {tag}，刷新生效',
+      updateFailed: '检查失败',
+      updateManual: '宿主未提供安装接口',
+      updateNoTag: '没有可用版本',
+      devicesIntro: '上面是汇总里的远程设备，点「连接」在新窗口打开它；下面这台机器的隧道状态、配置与运行日志都放在这里。',
+      localSection: '本机',
+      remoteSection: '远程设备',
+      openLocal: '打开本机',
+      devicesEmpty: '汇总里还没有其它机器：等另一台机器上报后会自动出现。',
+      devicesWarning: '读取汇总失败：',
+      lastSeen: '上次在线',
+      neverSeen: '未记录',
+      online: '在线',
+      offline: '离线',
+      unknownState: '未探活',
+      staleHint: '可能离线',
+      connect: '连接',
+      tokenSet: '已免密',
+      tokenSetHint: '已保存免密 token，点「连接」直接进入；可以重新设置或清除。',
+      setToken: '免密…',
+      tokenTitle: '粘贴「{name}」的免密链接',
+      tokenHint: '在该设备的 dsh-bridge 设置页复制「免密链接」（含 ?auth=），或直接粘贴 dsh_ 开头的 token。只保存在本机，不进 Gist，也不回传到页面。',
+      tokenPlaceholder: 'https://xxx.trycloudflare.com/?auth=dsh_…',
+      saveToken: '保存并校验',
+      clearToken: '清除免密',
+      tokenSaved: '已保存，之后点「连接」即可免密进入',
+      tokenCleared: '已清除免密 token',
+      tokenNotNeeded: '该设备没有开启访问认证，不需要免密 token',
+      localOnlyHint: '免密连接只能在本机直连时设置；经隧道访问时点「连接」只会打开登录页。',
+      refreshing: '正在刷新…',
     }
 
     const en = {
@@ -111,6 +206,48 @@ window.__ModuleLoader__.load({
       field_manualUrl: 'Manual address (fallback)',
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
+      navDevices: 'Devices',
+      updateUnknown: 'version unknown',
+      updateCheck: 'Check',
+      updateChecking: 'checking…',
+      updateUpToDate: 'up to date',
+      updateAvailable: 'new {tag}',
+      updateApplyRelease: 'Update to release {tag}',
+      updateApplyTag: 'Update to tag {tag}',
+      updateApplyVersion: 'Update to {tag}',
+      updatePartRelease: 'release {tag}',
+      updatePartTag: 'tag {tag}',
+      updateUpdating: 'updating…',
+      updateInstalled: 'installed {tag}, refresh to apply',
+      updateFailed: 'check failed',
+      updateManual: 'host exposes no install API',
+      updateNoTag: 'no version available',
+      devicesIntro: 'Remote devices from the registry are listed above; Connect opens one in a new window. This machine\'s tunnel status, configuration and logs are below.',
+      localSection: 'This machine',
+      remoteSection: 'Remote devices',
+      openLocal: 'Open this machine',
+      devicesEmpty: 'No other machine in the registry yet; it appears after that machine publishes.',
+      devicesWarning: 'Registry read failed: ',
+      lastSeen: 'Last seen',
+      neverSeen: 'not recorded',
+      online: 'online',
+      offline: 'offline',
+      unknownState: 'not probed',
+      staleHint: 'may be offline',
+      connect: 'Connect',
+      tokenSet: 'Passwordless',
+      tokenSetHint: 'A passwordless token is saved; Connect enters directly. You can replace or clear it.',
+      setToken: 'Token…',
+      tokenTitle: 'Paste the passwordless link for "{name}"',
+      tokenHint: 'Copy the passwordless link (with ?auth=) from that device\'s dsh-bridge settings, or paste the dsh_ token itself. Stored only on this machine, never in the gist or the page.',
+      tokenPlaceholder: 'https://xxx.trycloudflare.com/?auth=dsh_…',
+      saveToken: 'Save and verify',
+      clearToken: 'Clear token',
+      tokenSaved: 'Saved; Connect now enters without a password',
+      tokenCleared: 'Passwordless token cleared',
+      tokenNotNeeded: 'That device has access authentication off; no token is needed',
+      localOnlyHint: 'Passwordless tokens can only be saved from this machine directly; over the tunnel Connect just opens the login page.',
+      refreshing: 'Refreshing…',
     }
 
     const FIELD_ORDER = [
@@ -170,6 +307,19 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-primary)',
         fontSize: 13,
       },
+      // 主面板由宿主给高度，但不会替页面滚动；页面自己当滚动容器，否则窄窗口下超出部分看不到。
+      pageScroll: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 20,
+        padding: '8px 4px 32px',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: 13,
+        height: '100%',
+        minHeight: 0,
+        overflowY: 'auto',
+        boxSizing: 'border-box',
+      },
       intro: {
         color: 'var(--dsw-alias-label-secondary)',
         lineHeight: 1.6,
@@ -183,6 +333,13 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         gap: 12,
+      },
+      // 左列放状态与配置、右列放日志；窄了自动上下（布局由注入的样式表按容器宽度切换）。
+      column: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 20,
+        minHeight: 0,
       },
       sectionTitle: {
         fontSize: 13,
@@ -229,6 +386,17 @@ window.__ModuleLoader__.load({
         fontSize: 12,
       },
       hint: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11, lineHeight: 1.5 },
+      versionBadge: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+      versionText: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11 },
+      versionButton: {
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 6,
+        padding: '3px 9px',
+        fontSize: 11,
+        cursor: 'pointer',
+      },
       message: { fontSize: 12, lineHeight: 1.5 },
       logs: {
         margin: 0,
@@ -237,8 +405,7 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         gap: 2,
-        maxHeight: 320,
-        overflowY: 'auto',
+        minHeight: 0,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: 11,
       },
@@ -262,29 +429,53 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.value }, children))
     }
 
-    function formFrom(config) {
+    /**
+     * 表单初值：配置里没写 Gist 时回填当前实际生效的登记。
+     *
+     * Gist 一般由插件首次上报时自动创建并记在本机状态里，配置项一直是空的；表单如果只读配置，
+     * 用户就会看到「Gist 链接 / Gist ID」两栏空白，像是配置丢了。
+     *
+     * @param {object} config 配置视图。
+     * @param {object} [status] 状态视图，取其中的 gist（id/url）。
+     * @returns {Record<string, string|boolean>} 表单初值。
+     */
+    function formFrom(config, status) {
       const form = {}
       for (const key of FIELD_ORDER) form[key] = config[key] === undefined ? '' : String(config[key])
+      const effective = (status && status.gist) || {}
+      if (!form.gistId && effective.id) form.gistId = String(effective.id)
+      if (!form.gistUrl && effective.url) form.gistUrl = String(effective.url)
+      // 机器名留空表示自动取主机名；表单直接显示当前生效的名字，用户看得见、也能改。
+      if (!form.machineName && status && status.machine && status.machine.name) {
+        form.machineName = String(status.machine.name)
+      }
       form.autoPublish = config.autoPublish !== false
       return form
     }
 
     function SettingsPage(_props) {
-      const [status, setStatus] = useState(null)
-      const [config, setConfig] = useState(null)
-      const [form, setForm] = useState(null)
-      const [logs, setLogs] = useState([])
+      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
+      const signal = (_props && Number.isFinite(_props.signal)) ? _props.signal : 0
+
+      const [status, setStatus] = useState(cache.status)
+      const [config, setConfig] = useState(cache.config)
+      const [form, setForm] = useState(cache.form)
+      const [logs, setLogs] = useState(cache.logs)
       const [busy, setBusy] = useState('')
       const [message, setMessage] = useState(null)
-
-      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
 
       const loadStatus = useCallback(async () => {
         try {
           const data = await api(API.status)
+          cache.status = data.status
+          cache.config = data.config
           setStatus(data.status)
           setConfig(data.config)
-          setForm((current) => current ?? formFrom(data.config))
+          setForm((current) => {
+            const next = current ?? formFrom(data.config, data.status)
+            cache.form = next
+            return next
+          })
         } catch (error) {
           setMessage({ kind: 'error', text: t('loadFailed') + (error && error.message ? error.message : String(error)) })
         }
@@ -293,7 +484,8 @@ window.__ModuleLoader__.load({
       const loadLogs = useCallback(async () => {
         try {
           const data = await api(`${API.logs}?hours=${LOG_HOURS}&limit=300`)
-          setLogs(Array.isArray(data.entries) ? data.entries : [])
+          cache.logs = Array.isArray(data.entries) ? data.entries : []
+          setLogs(cache.logs)
         } catch {
           // 日志读取失败不打断页面
         }
@@ -302,6 +494,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         void loadStatus()
         void loadLogs()
+      }, [loadStatus, loadLogs, signal])
+
+      useEffect(() => {
         const timer = setInterval(() => {
           void loadStatus()
           void loadLogs()
@@ -361,10 +556,12 @@ window.__ModuleLoader__.load({
       const heartbeat = status.heartbeat || {}
       const gist = status.gist || {}
 
-      return h('div', { style: styles.page },
+      return h('div', { className: 'dsh-hub-page', style: styles.page },
         h('div', { style: styles.sectionTitle }, t('title')),
         h('div', { style: styles.intro }, t('intro')),
 
+        h('div', { className: 'dsh-hub-split' },
+          h('div', { className: 'dsh-hub-col' },
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('status')),
           h(ValueRow, { label: t('machine') }, (status.machine && status.machine.name) || ''),
@@ -433,12 +630,15 @@ window.__ModuleLoader__.load({
               onClick: () => { void saveConfig() },
             }, busy === 'save' ? t('saving') : t('save')))),
 
-        h('div', { style: styles.card },
+        ),
+
+          h('div', { className: 'dsh-hub-col' },
+        h('div', { className: 'dsh-hub-logcard', style: styles.card },
           h('div', { style: styles.sectionTitle }, t('logs')),
           h('div', { style: styles.hint }, t('logsHint')),
           logs.length === 0
             ? h('div', { style: styles.hint }, t('logsEmpty'))
-            : h('ul', { style: styles.logs }, ...logs.map((entry, index) => h('li', {
+            : h('ul', { className: 'dsh-hub-loglist', style: styles.logs }, ...logs.map((entry, index) => h('li', {
                 key: `${entry.t}-${index}`,
                 style: styles.logRow,
               },
@@ -447,7 +647,394 @@ window.__ModuleLoader__.load({
               h('span', null, entry.msg)))),
           (status.files && status.files.logs)
             ? h('div', { style: styles.hint }, `${t('logFile')}: ${status.files.logs}`)
-            : null))
+            : null))))
+    }
+
+    const deviceStyles = {
+      // 远程设备横向紧凑排开：每张卡固定宽度，多了就换行，位置依次是 1、2、3、4…
+      list: { display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'stretch' },
+      row: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        flex: '0 1 250px',
+        minWidth: 210,
+        padding: '10px 12px',
+        border: '1px solid var(--dsw-alias-border-l1)',
+        borderRadius: 8,
+        background: 'var(--dsw-alias-bg-layer-1)',
+      },
+      rowMain: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 },
+      name: { fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+      meta: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11, lineHeight: 1.5, wordBreak: 'break-all' },
+      badge: { fontSize: 11, padding: '1px 7px', borderRadius: 999, border: '1px solid currentColor', lineHeight: 1.6 },
+      badgeOn: { color: 'var(--dsw-alias-state-success-primary)' },
+      badgeOff: { color: 'var(--dsw-alias-state-error-primary)' },
+      badgeUnknown: { color: 'var(--dsw-alias-label-secondary)' },
+      divider: { height: 1, background: 'var(--dsw-alias-border-l1)', margin: '4px 0' },
+      sectionTitle: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', marginTop: 4 },
+      editBox: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: '10px 12px',
+        border: '1px dashed var(--dsw-alias-border-l2)',
+        borderRadius: 8,
+      },
+    }
+
+    /**
+     * 顶部版本与更新：显示当前版本，旁边一个检查按钮；查到新版时给出更新入口。
+     *
+     * 与 dsh-nevstop-lab-flavor 同一套做法：`remote.pluginManager` 读当前版本，GitHub 的
+     * tags/releases 比版本，`installBundle('git+…#tag')` 升级。
+     */
+    function VersionBadge({ t }) {
+      const [current, setCurrent] = useState('')
+      const [latestTag, setLatestTag] = useState('')
+      const [latestRelease, setLatestRelease] = useState('')
+      const [installedTag, setInstalledTag] = useState('')
+      const [status, setStatus] = useState('idle')
+      const [detail, setDetail] = useState('')
+
+      useEffect(() => {
+        let alive = true
+        const read = async () => {
+          const api = pluginManagerApi
+          if (!api || typeof api.listBundles !== 'function') return
+          try {
+            const bundles = unwrapRemoteResult(await api.listBundles())
+            if (!alive || !Array.isArray(bundles)) return
+            const hit = bundles.find((item) => item && item.name === PLUGIN_PACKAGE)
+            if (hit && typeof hit.version === 'string' && hit.version !== '') setCurrent(hit.version)
+          } catch {
+            // 清单不可用时保持空值，显示「版本未知」。
+          }
+        }
+        void read()
+        return () => { alive = false }
+      }, [])
+
+      const newer = (tag) => current !== '' && tag !== '' && compareSemver(parseSemver(tag), parseSemver(current)) > 0
+      const tagNewer = newer(latestTag)
+      const releaseNewer = newer(latestRelease)
+      const same = latestTag !== '' && latestRelease !== '' && compareSemver(parseSemver(latestTag), parseSemver(latestRelease)) === 0
+
+      const check = async () => {
+        setStatus('checking')
+        setDetail('')
+        const read = async (path, pick) => {
+          try {
+            const response = await fetch('https://api.github.com/repos/' + PLUGIN_REPO + path, {
+              headers: { accept: 'application/vnd.github+json' },
+            })
+            if (!response.ok) return { name: '', reason: 'HTTP ' + String(response.status) }
+            return { name: newestVersionName(await response.json(), pick), reason: '' }
+          } catch (error) {
+            return { name: '', reason: error && error.message ? error.message : String(error) }
+          }
+        }
+        const [tagRead, releaseRead] = await Promise.all([
+          read('/tags?per_page=100', (item) => item.name),
+          read('/releases?per_page=60', (item) => (item.draft === true ? '' : item.tag_name)),
+        ])
+        if (tagRead.name === '' && releaseRead.name === '') {
+          setStatus('failed')
+          setDetail(releaseRead.reason || tagRead.reason || t('updateNoTag'))
+          return
+        }
+        setLatestTag(tagRead.name)
+        setLatestRelease(releaseRead.name)
+        const ahead = (tagRead.name !== '' && compareSemver(parseSemver(tagRead.name), parseSemver(current)) > 0)
+          || (releaseRead.name !== '' && compareSemver(parseSemver(releaseRead.name), parseSemver(current)) > 0)
+        setStatus(ahead ? 'newer' : 'current')
+      }
+
+      const apply = async (target) => {
+        const api = pluginManagerApi
+        if (!api || typeof api.installBundle !== 'function') {
+          setStatus('failed')
+          setDetail(t('updateManual'))
+          return
+        }
+        if (target === '') {
+          setStatus('failed')
+          setDetail(t('updateNoTag'))
+          return
+        }
+        setStatus('updating')
+        setDetail('')
+        try {
+          unwrapRemoteResult(await api.installBundle(PLUGIN_GIT_SPEC + '#' + target, { enabled: true }))
+          setInstalledTag(target)
+          setStatus('installed')
+          setDetail(target)
+        } catch (error) {
+          setStatus('failed')
+          setDetail(error && error.message ? error.message : String(error))
+        }
+      }
+
+      // 可更新时给两个入口：release（稳定）与 tag（补丁可能只打 tag 不发 release）；两者同号时只给一个。
+      const options = []
+      if (same) {
+        if (tagNewer || releaseNewer) options.push({ tag: latestTag, label: fill(t('updateApplyVersion'), { tag: latestTag }) })
+      } else {
+        if (releaseNewer) options.push({ tag: latestRelease, label: fill(t('updateApplyRelease'), { tag: latestRelease }) })
+        if (tagNewer) options.push({ tag: latestTag, label: fill(t('updateApplyTag'), { tag: latestTag }) })
+      }
+      const newerParts = []
+      if (same) {
+        if (tagNewer || releaseNewer) newerParts.push(latestTag)
+      } else {
+        if (releaseNewer) newerParts.push(fill(t('updatePartRelease'), { tag: latestRelease }))
+        if (tagNewer) newerParts.push(fill(t('updatePartTag'), { tag: latestTag }))
+      }
+      const available = newerParts.join('、')
+      const base = current === '' ? t('updateUnknown') : 'v' + current
+      const label = status === 'checking' ? base + ' · ' + t('updateChecking')
+        : status === 'updating' ? base + ' · ' + t('updateUpdating')
+          : status === 'current' ? base + ' · ' + t('updateUpToDate')
+            : status === 'installed' ? fill(t('updateInstalled'), { tag: installedTag })
+              : status === 'failed' ? base + ' · ' + t('updateFailed')
+                : available !== '' ? base + ' · ' + fill(t('updateAvailable'), { tag: available })
+                  : base
+      const busy = status === 'checking' || status === 'updating'
+      const showOptions = status !== 'installed' && !busy && options.length > 0
+
+      return h('span', { style: styles.versionBadge },
+        h('span', { style: styles.versionText, title: detail === '' ? label : label + '\n' + detail }, label),
+        h('button', {
+          type: 'button',
+          style: styles.versionButton,
+          disabled: busy,
+          onClick: () => { void check() },
+        }, t('updateCheck')),
+        showOptions
+          ? options.map((option, index) => h('button', {
+              key: 'update-option-' + index,
+              type: 'button',
+              style: styles.versionButton,
+              onClick: () => { void apply(option.tag) },
+            }, option.label))
+          : null)
+    }
+
+    function deviceBadge(machine, t) {
+      if (machine.stale === true) return { text: `${t('offline')} · ${t('staleHint')}`, style: deviceStyles.badgeOff }
+      if (machine.reachable === true) return { text: t('online'), style: deviceStyles.badgeOn }
+      if (machine.reachable === false) return { text: t('offline'), style: deviceStyles.badgeOff }
+      return { text: t('unknownState'), style: deviceStyles.badgeUnknown }
+    }
+
+    function DevicesPanel(_props) {
+      const t = _props && typeof _props.t === 'function' ? _props.t : (key) => key
+      const [data, setData] = useState(cache.devices)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      const [note, setNote] = useState(null)
+      const [editing, setEditing] = useState('')
+      const [draft, setDraft] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [signal, setSignal] = useState(0)
+
+      const load = useCallback(async (probe) => {
+        setBusy(true)
+        setError(null)
+        try {
+          const next = await api(`${API.devices}?probe=${probe ? '1' : '0'}`)
+          cache.devices = next
+          setData(next)
+        } catch (failure) {
+          setError(failure && failure.message ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+
+      useEffect(() => { void load(true) }, [load])
+
+      const refreshAll = useCallback(() => {
+        setSignal((value) => value + 1)
+        void load(true)
+      }, [load])
+
+      const machines = (data && Array.isArray(data.machines)) ? data.machines : []
+      const remote = machines.filter((machine) => !machine.self)
+      const canUseToken = Boolean(data && data.localDirect)
+
+      const connect = useCallback((machine) => {
+        const path = (machine.tokenConfigured && canUseToken)
+          ? `${API.deviceOpen}?name=${encodeURIComponent(machine.name)}`
+          : machine.url
+        window.open(path, '_blank', 'noopener')
+      }, [canUseToken])
+
+      const saveToken = useCallback(async (machine) => {
+        setSaving(true)
+        setNote(null)
+        try {
+          const result = await api(API.deviceToken, {
+            method: 'POST',
+            body: JSON.stringify({ name: machine.name, secret: draft }),
+          })
+          setNote({ kind: 'ok', text: result.saved === false ? (result.warning || t('tokenNotNeeded')) : t('tokenSaved') })
+          setEditing('')
+          setDraft('')
+          await load(false)
+        } catch (failure) {
+          setNote({ kind: 'error', text: failure && failure.message ? failure.message : String(failure) })
+        } finally {
+          setSaving(false)
+        }
+      }, [draft, load, t])
+
+      const clearToken = useCallback(async (machine) => {
+        setSaving(true)
+        setNote(null)
+        try {
+          await api(`${API.deviceToken}?name=${encodeURIComponent(machine.name)}`, { method: 'DELETE' })
+          setNote({ kind: 'ok', text: t('tokenCleared') })
+          await load(false)
+        } catch (failure) {
+          setNote({ kind: 'error', text: failure && failure.message ? failure.message : String(failure) })
+        } finally {
+          setSaving(false)
+        }
+      }, [load, t])
+
+      function deviceRow(machine) {
+        const badge = deviceBadge(machine, t)
+        const editingThis = editing === machine.name
+        return h('div', { key: machine.name, style: deviceStyles.row },
+          h('div', { style: deviceStyles.name },
+            h('span', null, machine.name),
+            h('span', { style: { ...deviceStyles.badge, ...badge.style } }, badge.text),
+            machine.tokenConfigured ? h('span', { style: { ...deviceStyles.badge, ...deviceStyles.badgeOn } }, t('tokenSet')) : null),
+          h('div', { style: deviceStyles.meta },
+            machine.updatedAt
+              ? `${t('lastSeen')}: ${formatTime(machine.updatedAt)}（${formatAge(machine.updatedAt, t) || t('neverSeen')}）`
+              : `${t('lastSeen')}: ${t('neverSeen')}`),
+          h('div', { style: deviceStyles.meta }, machine.url),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
+            h('button', {
+              type: 'button',
+              style: styles.primaryButton,
+              onClick: () => connect(machine),
+            }, t('connect')),
+            canUseToken
+              ? h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  onClick: () => {
+                    setEditing(editingThis ? '' : machine.name)
+                    setDraft('')
+                    setNote(null)
+                  },
+                }, editingThis ? t('cancel') : t('setToken'))
+              : null,
+            canUseToken && machine.tokenConfigured
+              ? h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: saving,
+                  onClick: () => { void clearToken(machine) },
+                }, t('clearToken'))
+              : null),
+          editingThis
+            ? h('div', { style: deviceStyles.editBox },
+                h('div', { style: styles.label }, t('tokenTitle').replace('{name}', machine.name)),
+                h('div', { style: styles.hint }, t('tokenHint')),
+                h('input', {
+                  style: styles.input,
+                  type: 'text',
+                  value: draft,
+                  placeholder: t('tokenPlaceholder'),
+                  onChange: (event) => setDraft(event.target.value),
+                }),
+                h('div', { style: styles.actions },
+                  h('button', {
+                    type: 'button',
+                    style: styles.primaryButton,
+                    disabled: saving || draft.trim() === '',
+                    onClick: () => { void saveToken(machine) },
+                  }, saving ? t('saving') : t('saveToken'))))
+            : null)
+      }
+
+      return h('div', { style: styles.pageScroll },
+        h('style', null,
+          '@keyframes dsh-hub-spin{to{transform:rotate(360deg)}}'
+          + '.dsh-hub-spin{animation:dsh-hub-spin .9s linear infinite}'
+          + '.dsh-hub-page{container-type:inline-size;container-name:dsh-hub}'
+          + '.dsh-hub-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:stretch}'
+          + '.dsh-hub-col{display:flex;flex-direction:column;gap:20px;min-height:0}'
+          + '.dsh-hub-logcard{flex:1 1 auto;min-height:0;overflow:hidden}'
+          + '.dsh-hub-loglist{flex:1 1 auto;min-height:0;max-height:calc(100vh - 300px);overflow:auto}'
+          + '@container dsh-hub (max-width: 900px){.dsh-hub-split{grid-template-columns:minmax(0,1fr)}}'
+          + '@media (max-width: 760px){.dsh-hub-split{grid-template-columns:minmax(0,1fr)}}'),
+
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 12 } },
+          h('div', { style: styles.sectionTitle }, t('navDevices')),
+          h('button', {
+            type: 'button',
+            style: { ...styles.button, display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px' },
+            disabled: busy,
+            title: t('refresh'),
+            onClick: refreshAll,
+          },
+          h('svg', {
+            className: busy ? 'dsh-hub-spin' : '',
+            viewBox: '0 0 24 24',
+            width: 15,
+            height: 15,
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 1.8,
+            strokeLinecap: 'round',
+            'aria-hidden': true,
+          },
+          h('path', { d: 'M20 12a8 8 0 1 1-2.34-5.66' }),
+          h('path', { d: 'M20 4v5h-5' })),
+          h('span', null, busy ? t('refreshing') : t('refresh'))),
+          h(VersionBadge, { t })),
+
+        h('div', { style: styles.intro }, t('devicesIntro')),
+
+        error ? h('div', { style: { ...styles.message, color: 'var(--dsw-alias-state-error-primary)' } }, `${t('devicesWarning')}${error}`) : null,
+        !canUseToken && data ? h('div', { style: styles.hint }, t('localOnlyHint')) : null,
+
+        remote.length > 0
+          ? h('div', { style: deviceStyles.list }, ...remote.map(deviceRow))
+          : h('div', { style: styles.hint }, data ? t('devicesEmpty') : t('refreshing')),
+
+        note ? h('div', {
+          style: {
+            ...styles.message,
+            color: note.kind === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-state-success-primary)',
+          },
+        }, note.text) : null,
+
+        h('div', { style: deviceStyles.divider }),
+
+        h(SettingsPage, { t, signal }))
+    }
+
+    function DevicesIcon(props) {
+      const size = (props && props.size) || 16
+      return h('svg', {
+        viewBox: '0 0 24 24',
+        width: size,
+        height: size,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+      },
+      h('rect', { x: 3, y: 4.5, width: 18, height: 11.5, rx: 2 }),
+      h('path', { d: 'M9 20h6M12 16v4' }))
     }
 
     return {
@@ -456,35 +1043,33 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(LOCALE_NS)
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'bridge-tunnel-hub: dictionaries')
 
+        // 版本检查与一键升级需要宿主的插件管理接口；没有它时只显示版本与检查结果。
+        ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+          const remote = scope.get('remote')
+          const manager = remote !== null && remote !== undefined ? remote.pluginManager : undefined
+          pluginManagerApi = manager !== null && manager !== undefined ? manager : null
+          scope.effect(() => () => { pluginManagerApi = null }, 'bridge-tunnel-hub: plugin manager reference')
+        })
+
         ctx.effect(
-          () => ctx.slots.inject('settings.section', () => ctx.slots.register({
-            name: 'settings.section',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-            label: () => t('title'),
+          () => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main',
+            key: PANEL_ID,
             locale: LOCALE_NS,
-          }, (props) => h(SettingsPage, { ...props, t }))),
-          'bridge-tunnel-hub: settings section',
+            inject: () => ({ t }),
+          }, (props) => h(DevicesPanel, { ...props, t }))),
+          'bridge-tunnel-hub: devices panel',
         )
 
         ctx.effect(
-          () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
-            name: 'settings.section.icon',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-          }, (props) => h('svg', {
-            viewBox: '0 0 24 24',
-            width: (props && props.size) || 16,
-            height: (props && props.size) || 16,
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 1.6,
-            strokeLinecap: 'round',
-            'aria-hidden': true,
-          },
-          h('circle', { cx: 12, cy: 12, r: 3.2 }),
-          h('path', { d: 'M12 8.8V4M12 15.2V20M8.8 12H4M15.2 12H20' })))),
-          'bridge-tunnel-hub: settings icon',
+          () => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: PANEL_ID,
+            order: 40,
+            label: () => t('navDevices'),
+            locale: LOCALE_NS,
+          }, (owner = {}) => h(DevicesIcon, { size: owner.size ?? 16 }))),
+          'bridge-tunnel-hub: devices sidebar entry',
         )
       },
     }

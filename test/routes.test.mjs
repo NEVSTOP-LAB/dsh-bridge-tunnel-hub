@@ -117,3 +117,127 @@ test('GET /config 返回配置视图', async () => {
   assert.equal(result.status, 200)
   assert.equal(result.body.config.machineName, 'pc-a')
 })
+
+const DEVICES = [
+  { name: 'pc-a', url: 'https://a.trycloudflare.com', self: true, reachable: true, stale: false, updatedAt: '2026-12-03T00:00:00.000Z', ageSeconds: 5 },
+  { name: 'pc-b', url: 'https://b.trycloudflare.com', self: false, reachable: true, stale: false, updatedAt: '2026-12-03T00:00:00.000Z', ageSeconds: 30 },
+]
+
+function createDeviceHarness({ localDirect = true, tokenStatus = 302 } = {}) {
+  const tokens = new Map()
+  const calls = { list: [] }
+  const hub = {
+    async list(options) {
+      calls.list.push(options)
+      return { gist: { id: 'gist-1', url: 'https://gist.github.com/x/gist-1' }, machines: DEVICES, warning: null }
+    },
+  }
+  const deviceStore = {
+    async ensure() {},
+    hasToken: (name) => tokens.has(name.toLowerCase()),
+    tokenFor: (name) => tokens.get(name.toLowerCase()) ?? '',
+    async setToken(name, token) { tokens.set(name.toLowerCase(), token) },
+    async clearToken(name) { return tokens.delete(name.toLowerCase()) },
+  }
+  const handlers = createRouteHandlers({
+    hub,
+    logStore: { async readRecent() { return [] } },
+    getConfigView: () => ({}),
+    saveConfig: async (patch) => patch,
+    deviceStore,
+    isLocalDirect: () => localDirect,
+    now: () => '2026-12-03T00:00:00.000Z',
+    fetchImpl: async () => ({ status: tokenStatus }),
+  })
+  return { handlers, calls, tokens }
+}
+
+test('GET /devices 返回本机与远程设备，带 token 配置状态', async () => {
+  const { handlers, calls } = createDeviceHarness()
+  const result = await call(handlers.devices, createRequest({ url: `${ROUTE_PATHS.devices}?probe=0` }))
+  assert.equal(result.status, 200)
+  assert.equal(result.body.ok, true)
+  assert.equal(result.body.localDirect, true)
+  assert.equal(result.body.machines.length, 2)
+  assert.equal(result.body.machines[0].self, true)
+  assert.equal(result.body.machines[1].tokenConfigured, false)
+  assert.deepEqual(calls.list[0], { probe: false })
+})
+
+test('POST /devices/token 校验通过后保存，401 时拒绝', async () => {
+  const { handlers, tokens } = createDeviceHarness()
+  const ok = await call(handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-b', secret: 'https://b.trycloudflare.com/?auth=dsh_abcdefgh' }),
+  }))
+  assert.equal(ok.status, 200)
+  assert.equal(ok.body.saved, true)
+  assert.equal(tokens.get('pc-b'), 'dsh_abcdefgh')
+
+  const rejectedHarness = createDeviceHarness({ tokenStatus: 401 })
+  const rejected = await call(rejectedHarness.handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-b', secret: 'dsh_abcdefgh' }),
+  }))
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.body.ok, false)
+})
+
+test('POST /devices/token 拒绝本机、未知设备与非本机直连', async () => {
+  const { handlers } = createDeviceHarness()
+  const local = await call(handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-a', secret: 'dsh_abcdefgh' }),
+  }))
+  assert.equal(local.status, 400)
+
+  const unknown = await call(handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-z', secret: 'dsh_abcdefgh' }),
+  }))
+  assert.equal(unknown.status, 404)
+
+  const remote = createDeviceHarness({ localDirect: false })
+  const denied = await call(remote.handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-b', secret: 'dsh_abcdefgh' }),
+  }))
+  assert.equal(denied.status, 403)
+})
+
+test('GET /devices/open 有 token 时带 auth 跳转，没有时跳裸地址', async () => {
+  const { handlers } = createDeviceHarness()
+  const plain = await call(handlers.deviceOpen, createRequest({ url: `${ROUTE_PATHS.deviceOpen}?name=pc-b` }))
+  assert.equal(plain.status, 302)
+  assert.equal(plain.headers.location, 'https://b.trycloudflare.com/')
+
+  await call(handlers.deviceToken, createRequest({
+    method: 'POST',
+    url: ROUTE_PATHS.deviceToken,
+    body: JSON.stringify({ name: 'pc-b', secret: 'dsh_abcdefgh' }),
+  }))
+  const secured = await call(handlers.deviceOpen, createRequest({ url: `${ROUTE_PATHS.deviceOpen}?name=pc-b` }))
+  assert.equal(secured.status, 302)
+  assert.equal(secured.headers.location, 'https://b.trycloudflare.com/?auth=dsh_abcdefgh')
+
+  const remote = createDeviceHarness({ localDirect: false })
+  const denied = await call(remote.handlers.deviceOpen, createRequest({ url: `${ROUTE_PATHS.deviceOpen}?name=pc-b` }))
+  assert.equal(denied.status, 403)
+})
+
+test('DELETE /devices/token 清除已保存的 token', async () => {
+  const { handlers, tokens } = createDeviceHarness()
+  tokens.set('pc-b', 'dsh_abcdefgh')
+  const result = await call(handlers.deviceToken, createRequest({
+    method: 'DELETE',
+    url: `${ROUTE_PATHS.deviceToken}?name=pc-b`,
+  }))
+  assert.equal(result.status, 200)
+  assert.equal(result.body.removed, true)
+  assert.equal(tokens.has('pc-b'), false)
+})
