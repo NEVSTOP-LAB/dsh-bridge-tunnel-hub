@@ -245,12 +245,17 @@ window.__ModuleLoader__.load({
         flexDirection: 'column',
         gap: 12,
       },
-      // 状态与配置：横向够宽并排，窄了自动上下；完全交给宽度决定，不监听窗口尺寸。
-      cardGrid: {
+      // 左列放状态与配置、右列放日志；窄了自动上下。
+      splitGrid: {
         display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))',
         gap: 20,
         alignItems: 'start',
+      },
+      column: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 20,
       },
       sectionTitle: {
         fontSize: 13,
@@ -346,6 +351,10 @@ window.__ModuleLoader__.load({
       const effective = (status && status.gist) || {}
       if (!form.gistId && effective.id) form.gistId = String(effective.id)
       if (!form.gistUrl && effective.url) form.gistUrl = String(effective.url)
+      // 机器名留空表示自动取主机名；表单直接显示当前生效的名字，用户看得见、也能改。
+      if (!form.machineName && status && status.machine && status.machine.name) {
+        form.machineName = String(status.machine.name)
+      }
       form.autoPublish = config.autoPublish !== false
       return form
     }
@@ -457,7 +466,8 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.sectionTitle }, t('title')),
         h('div', { style: styles.intro }, t('intro')),
 
-        h('div', { style: styles.cardGrid },
+        h('div', { style: styles.splitGrid },
+          h('div', { style: styles.column },
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('status')),
           h(ValueRow, { label: t('machine') }, (status.machine && status.machine.name) || ''),
@@ -528,6 +538,7 @@ window.__ModuleLoader__.load({
 
         ),
 
+          h('div', { style: styles.column },
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('logs')),
           h('div', { style: styles.hint }, t('logsHint')),
@@ -542,15 +553,18 @@ window.__ModuleLoader__.load({
               h('span', null, entry.msg)))),
           (status.files && status.files.logs)
             ? h('div', { style: styles.hint }, `${t('logFile')}: ${status.files.logs}`)
-            : null))
+            : null))))
     }
 
     const deviceStyles = {
+      // 远程设备横向紧凑排开：每张卡固定宽度，多了就换行，位置依次是 1、2、3、4…
+      list: { display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'stretch' },
       row: {
-        display: 'grid',
-        gridTemplateColumns: '1fr auto',
-        gap: 8,
-        alignItems: 'center',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+        flex: '0 1 250px',
+        minWidth: 210,
         padding: '10px 12px',
         border: '1px solid var(--dsw-alias-border-l1)',
         borderRadius: 8,
@@ -661,43 +675,41 @@ window.__ModuleLoader__.load({
       function deviceRow(machine) {
         const badge = deviceBadge(machine, t)
         const editingThis = editing === machine.name
-        return h('div', { key: machine.name, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', { style: deviceStyles.row },
-            h('div', { style: deviceStyles.rowMain },
-              h('div', { style: deviceStyles.name },
-                h('span', null, machine.name),
-                h('span', { style: { ...deviceStyles.badge, ...badge.style } }, badge.text),
-                machine.tokenConfigured ? h('span', { style: { ...deviceStyles.badge, ...deviceStyles.badgeOn } }, t('tokenSet')) : null),
-              h('div', { style: deviceStyles.meta },
-                machine.updatedAt
-                  ? `${t('lastSeen')}: ${formatTime(machine.updatedAt)}（${formatAge(machine.updatedAt, t) || t('neverSeen')}）`
-                  : `${t('lastSeen')}: ${t('neverSeen')}`),
-              h('div', { style: deviceStyles.meta }, machine.url)),
-            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' } },
-              h('button', {
-                type: 'button',
-                style: styles.primaryButton,
-                onClick: () => connect(machine),
-              }, t('connect')),
-              canUseToken
-                ? h('button', {
-                    type: 'button',
-                    style: styles.button,
-                    onClick: () => {
-                      setEditing(editingThis ? '' : machine.name)
-                      setDraft('')
-                      setNote(null)
-                    },
-                  }, editingThis ? t('cancel') : t('setToken'))
-                : null,
-              canUseToken && machine.tokenConfigured
-                ? h('button', {
-                    type: 'button',
-                    style: styles.button,
-                    disabled: saving,
-                    onClick: () => { void clearToken(machine) },
-                  }, t('clearToken'))
-                : null)),
+        return h('div', { key: machine.name, style: deviceStyles.row },
+          h('div', { style: deviceStyles.name },
+            h('span', null, machine.name),
+            h('span', { style: { ...deviceStyles.badge, ...badge.style } }, badge.text),
+            machine.tokenConfigured ? h('span', { style: { ...deviceStyles.badge, ...deviceStyles.badgeOn } }, t('tokenSet')) : null),
+          h('div', { style: deviceStyles.meta },
+            machine.updatedAt
+              ? `${t('lastSeen')}: ${formatTime(machine.updatedAt)}（${formatAge(machine.updatedAt, t) || t('neverSeen')}）`
+              : `${t('lastSeen')}: ${t('neverSeen')}`),
+          h('div', { style: deviceStyles.meta }, machine.url),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
+            h('button', {
+              type: 'button',
+              style: styles.primaryButton,
+              onClick: () => connect(machine),
+            }, t('connect')),
+            canUseToken
+              ? h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  onClick: () => {
+                    setEditing(editingThis ? '' : machine.name)
+                    setDraft('')
+                    setNote(null)
+                  },
+                }, editingThis ? t('cancel') : t('setToken'))
+              : null,
+            canUseToken && machine.tokenConfigured
+              ? h('button', {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: saving,
+                  onClick: () => { void clearToken(machine) },
+                }, t('clearToken'))
+              : null),
           editingThis
             ? h('div', { style: deviceStyles.editBox },
                 h('div', { style: styles.label }, t('tokenTitle').replace('{name}', machine.name)),
@@ -753,7 +765,7 @@ window.__ModuleLoader__.load({
         !canUseToken && data ? h('div', { style: styles.hint }, t('localOnlyHint')) : null,
 
         remote.length > 0
-          ? remote.map(deviceRow)
+          ? h('div', { style: deviceStyles.list }, ...remote.map(deviceRow))
           : h('div', { style: styles.hint }, data ? t('devicesEmpty') : t('refreshing')),
 
         note ? h('div', {
@@ -810,38 +822,6 @@ window.__ModuleLoader__.load({
             locale: LOCALE_NS,
           }, (owner = {}) => h(DevicesIcon, { size: owner.size ?? 16 }))),
           'bridge-tunnel-hub: devices sidebar entry',
-        )
-
-        // 设置页保留同一份配置：升级后原来的入口仍在，设备页下半部分也能改，两处是同一个组件、同一份数据。
-        ctx.effect(
-          () => ctx.slots.inject('settings.section', () => ctx.slots.register({
-            name: 'settings.section',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-            label: () => t('title'),
-            locale: LOCALE_NS,
-          }, (props) => h(SettingsPage, { ...props, t }))),
-          'bridge-tunnel-hub: settings section',
-        )
-
-        ctx.effect(
-          () => ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
-            name: 'settings.section.icon',
-            id: 'bridge-tunnel-hub',
-            order: 26,
-          }, (props) => h('svg', {
-            viewBox: '0 0 24 24',
-            width: (props && props.size) || 16,
-            height: (props && props.size) || 16,
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 1.6,
-            strokeLinecap: 'round',
-            'aria-hidden': true,
-          },
-          h('circle', { cx: 12, cy: 12, r: 3.2 }),
-          h('path', { d: 'M12 8.8V4M12 15.2V20M8.8 12H4M15.2 12H20' })))),
-          'bridge-tunnel-hub: settings icon',
         )
       },
     }
