@@ -9,7 +9,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useCallback, useEffect, useState } = React
+    const { useCallback, useEffect, useRef, useState } = React
 
     const LOCALE_NS = 'bridgeTunnelHub'
     const API = {
@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'bridge-tunnel-hub-devices'
     const LOG_HOURS = 24
     const REFRESH_MS = 15000
+    /** 设备探活会打到公网，刷新间隔比状态/日志长。 */
+    const DEVICES_REFRESH_MS = 60000
 
     // 页面缓存：再次进入先显示上次的数据，刷新结果覆盖它，避免每次都是空白等待。
     const cache = { devices: null, status: null, config: null, form: null, logs: [] }
@@ -146,6 +148,7 @@ window.__ModuleLoader__.load({
       offline: '离线',
       unknownState: '未探活',
       staleHint: '可能离线',
+      probeFailed: '探活失败：{reason}',
       connect: '连接',
       tokenSet: '已免密',
       tokenSetHint: '已保存免密 token，点「连接」直接进入；可以重新设置或清除。',
@@ -234,6 +237,7 @@ window.__ModuleLoader__.load({
       offline: 'offline',
       unknownState: 'not probed',
       staleHint: 'may be offline',
+      probeFailed: 'probe failed: {reason}',
       connect: 'Connect',
       tokenSet: 'Passwordless',
       tokenSetHint: 'A passwordless token is saved; Connect enters directly. You can replace or clear it.',
@@ -838,8 +842,13 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = useState(false)
       const [signal, setSignal] = useState(0)
 
-      const load = useCallback(async (probe) => {
-        setBusy(true)
+      const inFlight = useRef(false)
+
+      const load = useCallback(async (probe, { silent = false } = {}) => {
+        // 定时刷新可能与挂载/手动刷新撞在一起：同一时刻只留一个请求，避免旧结果覆盖新结果。
+        if (inFlight.current) return
+        inFlight.current = true
+        if (!silent) setBusy(true)
         setError(null)
         try {
           const next = await api(`${API.devices}?probe=${probe ? '1' : '0'}`)
@@ -848,11 +857,21 @@ window.__ModuleLoader__.load({
         } catch (failure) {
           setError(failure && failure.message ? failure.message : String(failure))
         } finally {
-          setBusy(false)
+          inFlight.current = false
+          if (!silent) setBusy(false)
         }
       }, [])
 
       useEffect(() => { void load(true) }, [load])
+
+      // 在线状态是一次探活的快照：定时重探，一次超时不会让卡片一直挂在「离线」。
+      useEffect(() => {
+        const timer = setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return
+          void load(true, { silent: true })
+        }, DEVICES_REFRESH_MS)
+        return () => clearInterval(timer)
+      }, [load])
 
       const refreshAll = useCallback(() => {
         setSignal((value) => value + 1)
@@ -915,6 +934,9 @@ window.__ModuleLoader__.load({
             machine.updatedAt
               ? `${t('lastSeen')}: ${formatTime(machine.updatedAt)}（${formatAge(machine.updatedAt, t) || t('neverSeen')}）`
               : `${t('lastSeen')}: ${t('neverSeen')}`),
+          machine.reachable === false && machine.probeError
+            ? h('div', { style: deviceStyles.meta }, fill(t('probeFailed'), { reason: machine.probeError }))
+            : null,
           h('div', { style: deviceStyles.meta }, machine.url),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 } },
             h('button', {

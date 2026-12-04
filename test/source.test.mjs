@@ -100,3 +100,22 @@ test('探活：JSON 2xx 视为可达，非 JSON 与网络错误视为不可达',
   const throwFetch = async () => { throw new Error('boom') }
   assert.equal((await probePublicUrl('https://x.trycloudflare.com', { fetchImpl: throwFetch })).reachable, false)
 })
+
+test('探活：按 attempts 重试，重试通过即视为可达', async () => {
+  let calls = 0
+  const flakyFetch = async () => {
+    calls += 1
+    if (calls === 1) throw new Error('boom')
+    return { ok: true, status: 200, text: async () => '{"enabled":true}' }
+  }
+  const result = await probePublicUrl('https://x.trycloudflare.com', { fetchImpl: flakyFetch, attempts: 2, retryDelayMs: 1 })
+  assert.equal(result.reachable, true)
+  assert.equal(calls, 2)
+
+  calls = 0
+  const alwaysFail = async () => { calls += 1; throw new Error('boom') }
+  const failed = await probePublicUrl('https://x.trycloudflare.com', { fetchImpl: alwaysFail, attempts: 3, retryDelayMs: 1 })
+  assert.equal(failed.reachable, false)
+  assert.equal(failed.error, 'boom')
+  assert.equal(calls, 3)
+})

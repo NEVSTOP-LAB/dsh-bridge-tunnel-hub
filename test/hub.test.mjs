@@ -32,7 +32,7 @@ async function withHarness(fn, { machineName = 'pc-a', autoPublish = true } = {}
   await setQuickTunnel('pc-a-first')
   await writeFile(configPath, JSON.stringify({ cloudflared: {} }), 'utf8')
 
-  function createHub({ name = machineName, token = 'test-token', now = () => new Date() } = {}) {
+  function createHub({ name = machineName, token = 'test-token', now = () => new Date(), fetchImpl } = {}) {
     const config = normalizeConfig({
       machineName: name,
       token,
@@ -48,7 +48,7 @@ async function withHarness(fn, { machineName = 'pc-a', autoPublish = true } = {}
       state,
       paths: { log: logPath, config: configPath },
       logger: silentLogger,
-      fetchImpl: fake.fetchImpl,
+      fetchImpl: fetchImpl ?? fake.fetchImpl,
       transport: createRestTransport({ token, fetchImpl: fake.fetchImpl }),
       now,
     })
@@ -153,6 +153,48 @@ test('list 列出全部机器并标注可达性与心跳新鲜度', async () => 
     assert.equal(self.name, 'pc-a')
     assert.ok(self.updatedAt)
     assert.equal(self.stale, false)
+  })
+})
+
+test('list 探活失败后重试一次：一次抖动不再判成离线', async () => {
+  await withHarness(async ({ fake, createHub }) => {
+    let laptopCalls = 0
+    const flakyFetch = async (url, options) => {
+      if (String(url).includes('laptop.trycloudflare.com')) {
+        laptopCalls += 1
+        if (laptopCalls === 1) return { ok: false, status: 530, text: async () => '' }
+      }
+      return fake.fetchImpl(url, options)
+    }
+    const hub = createHub({ fetchImpl: flakyFetch })
+    await hub.init()
+    fake.writeFile('tunnels.md', `${fake.readFile('tunnels.md')}- [laptop](https://laptop.trycloudflare.com)\n`)
+
+    const laptop = (await hub.list()).machines.find((machine) => machine.name === 'laptop')
+    assert.equal(laptop.reachable, true)
+    assert.equal(laptop.probeError, null)
+    assert.equal(laptopCalls, 2)
+  })
+})
+
+test('list 探活彻底失败时保留失败原因，供页面显示', async () => {
+  await withHarness(async ({ fake, createHub }) => {
+    let laptopCalls = 0
+    const deadFetch = async (url, options) => {
+      if (String(url).includes('laptop.trycloudflare.com')) {
+        laptopCalls += 1
+        return { ok: false, status: 530, text: async () => '' }
+      }
+      return fake.fetchImpl(url, options)
+    }
+    const hub = createHub({ fetchImpl: deadFetch })
+    await hub.init()
+    fake.writeFile('tunnels.md', `${fake.readFile('tunnels.md')}- [laptop](https://laptop.trycloudflare.com)\n`)
+
+    const laptop = (await hub.list()).machines.find((machine) => machine.name === 'laptop')
+    assert.equal(laptop.reachable, false)
+    assert.equal(laptop.probeError, 'HTTP 530')
+    assert.equal(laptopCalls, 2)
   })
 })
 
