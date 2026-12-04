@@ -231,6 +231,19 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-primary)',
         fontSize: 13,
       },
+      // 主面板由宿主给高度，但不会替页面滚动；页面自己当滚动容器，否则窄窗口下超出部分看不到。
+      pageScroll: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 20,
+        padding: '8px 4px 32px',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: 13,
+        height: '100%',
+        minHeight: 0,
+        overflowY: 'auto',
+        boxSizing: 'border-box',
+      },
       intro: {
         color: 'var(--dsw-alias-label-secondary)',
         lineHeight: 1.6,
@@ -725,7 +738,7 @@ window.__ModuleLoader__.load({
             : null)
       }
 
-      return h('div', { style: styles.page },
+      return h('div', { style: styles.pageScroll },
         h('style', null,
           '@keyframes dsh-hub-spin{to{transform:rotate(360deg)}}'
           + '.dsh-hub-spin{animation:dsh-hub-spin .9s linear infinite}'
