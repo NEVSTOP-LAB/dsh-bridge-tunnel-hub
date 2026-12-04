@@ -245,17 +245,12 @@ window.__ModuleLoader__.load({
         flexDirection: 'column',
         gap: 12,
       },
-      // 左列放状态与配置、右列放日志；窄了自动上下。
-      splitGrid: {
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))',
-        gap: 20,
-        alignItems: 'start',
-      },
+      // 左列放状态与配置、右列放日志；窄了自动上下（布局由注入的样式表按容器宽度切换）。
       column: {
         display: 'flex',
         flexDirection: 'column',
         gap: 20,
+        minHeight: 0,
       },
       sectionTitle: {
         fontSize: 13,
@@ -310,8 +305,7 @@ window.__ModuleLoader__.load({
         display: 'flex',
         flexDirection: 'column',
         gap: 2,
-        maxHeight: 320,
-        overflowY: 'auto',
+        minHeight: 0,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
         fontSize: 11,
       },
@@ -462,12 +456,12 @@ window.__ModuleLoader__.load({
       const heartbeat = status.heartbeat || {}
       const gist = status.gist || {}
 
-      return h('div', { style: styles.page },
+      return h('div', { className: 'dsh-hub-page', style: styles.page },
         h('div', { style: styles.sectionTitle }, t('title')),
         h('div', { style: styles.intro }, t('intro')),
 
-        h('div', { style: styles.splitGrid },
-          h('div', { style: styles.column },
+        h('div', { className: 'dsh-hub-split' },
+          h('div', { className: 'dsh-hub-col' },
         h('div', { style: styles.card },
           h('div', { style: styles.sectionTitle }, t('status')),
           h(ValueRow, { label: t('machine') }, (status.machine && status.machine.name) || ''),
@@ -538,13 +532,13 @@ window.__ModuleLoader__.load({
 
         ),
 
-          h('div', { style: styles.column },
-        h('div', { style: styles.card },
+          h('div', { className: 'dsh-hub-col' },
+        h('div', { className: 'dsh-hub-logcard', style: styles.card },
           h('div', { style: styles.sectionTitle }, t('logs')),
           h('div', { style: styles.hint }, t('logsHint')),
           logs.length === 0
             ? h('div', { style: styles.hint }, t('logsEmpty'))
-            : h('ul', { style: styles.logs }, ...logs.map((entry, index) => h('li', {
+            : h('ul', { className: 'dsh-hub-loglist', style: styles.logs }, ...logs.map((entry, index) => h('li', {
                 key: `${entry.t}-${index}`,
                 style: styles.logRow,
               },
@@ -733,9 +727,17 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: styles.page },
         h('style', null,
-          '@keyframes dsh-hub-spin{to{transform:rotate(360deg)}}.dsh-hub-spin{animation:dsh-hub-spin .9s linear infinite}'),
+          '@keyframes dsh-hub-spin{to{transform:rotate(360deg)}}'
+          + '.dsh-hub-spin{animation:dsh-hub-spin .9s linear infinite}'
+          + '.dsh-hub-page{container-type:inline-size;container-name:dsh-hub}'
+          + '.dsh-hub-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:stretch}'
+          + '.dsh-hub-col{display:flex;flex-direction:column;gap:20px;min-height:0}'
+          + '.dsh-hub-logcard{flex:1 1 auto;min-height:0;overflow:hidden}'
+          + '.dsh-hub-loglist{flex:1 1 auto;min-height:0;max-height:calc(100vh - 300px);overflow:auto}'
+          + '@container dsh-hub (max-width: 900px){.dsh-hub-split{grid-template-columns:minmax(0,1fr)}}'
+          + '@media (max-width: 760px){.dsh-hub-split{grid-template-columns:minmax(0,1fr)}}'),
 
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 12 } },
           h('div', { style: styles.sectionTitle }, t('navDevices')),
           h('button', {
             type: 'button',
