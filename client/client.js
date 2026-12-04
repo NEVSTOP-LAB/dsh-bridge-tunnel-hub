@@ -28,6 +28,52 @@ window.__ModuleLoader__.load({
     // 页面缓存：再次进入先显示上次的数据，刷新结果覆盖它，避免每次都是空白等待。
     const cache = { devices: null, status: null, config: null, form: null, logs: [] }
 
+    const PLUGIN_PACKAGE = 'dsh-bridge-tunnel-hub'
+    const PLUGIN_REPO = 'NEVSTOP-LAB/dsh-bridge-tunnel-hub'
+    const PLUGIN_GIT_SPEC = 'git+https://github.com/NEVSTOP-LAB/dsh-bridge-tunnel-hub.git'
+
+    /** 宿主插件管理接口；没注入时更新检查只显示版本与结果。 */
+    let pluginManagerApi = null
+
+    /** `v1.2.3` → [1,2,3]；不是三段版本时返回 null。 */
+    function parseSemver(value) {
+      const text = typeof value === 'string' ? value.trim() : ''
+      const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(text)
+      return match === null ? null : [Number(match[1]), Number(match[2]), Number(match[3])]
+    }
+
+    function compareSemver(left, right) {
+      if (left === null) return -1
+      if (right === null) return 1
+      for (let index = 0; index < 3; index += 1) {
+        if (left[index] !== right[index]) return left[index] < right[index] ? -1 : 1
+      }
+      return 0
+    }
+
+    /** 宿主接口把每次调用包成 `{ ok, value }`；失败按 error.message 抛出。 */
+    function unwrapRemoteResult(answer) {
+      if (answer === null || typeof answer !== 'object' || !('ok' in answer)) return answer
+      if (answer.ok === true) return answer.value
+      const error = answer.error
+      const message = error !== null && typeof error === 'object' && typeof error.message === 'string' ? error.message.trim() : ''
+      throw new Error(message === '' ? 'update failed' : message)
+    }
+
+    /** 从 tags/releases 里挑出版本号最高的一个：tags 取 name，releases 取 tag_name 并跳过草稿。 */
+    function newestVersionName(items, pick) {
+      const names = Array.isArray(items)
+        ? items.map((item) => (item !== null && item !== undefined ? pick(item) : '')).filter((name) => typeof name === 'string' && parseSemver(name) !== null)
+        : []
+      names.sort((left, right) => compareSemver(parseSemver(right), parseSemver(left)))
+      return names.length > 0 ? names[0] : ''
+    }
+
+    /** 把 `{tag}` 这类占位符替换成实际值。 */
+    function fill(template, vars) {
+      return String(template).replace(/\{(\w+)\}/g, (match, key) => (vars && vars[key] !== undefined ? String(vars[key]) : match))
+    }
+
     const zh = {
       title: '隧道地址汇总',
       intro: '把本机 dsh-bridge 的公网隧道地址写进一个 Gist，并在这里手动刷新、改配置、看运行日志。',
@@ -73,6 +119,21 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
       navDevices: '设备',
+      updateUnknown: '版本未知',
+      updateCheck: '检查更新',
+      updateChecking: '检查中…',
+      updateUpToDate: '已是最新',
+      updateAvailable: '有新版 {tag}',
+      updateApplyRelease: '更新到 release {tag}',
+      updateApplyTag: '更新到 tag {tag}',
+      updateApplyVersion: '更新到 {tag}',
+      updatePartRelease: 'release {tag}',
+      updatePartTag: 'tag {tag}',
+      updateUpdating: '更新中…',
+      updateInstalled: '已装 {tag}，刷新生效',
+      updateFailed: '检查失败',
+      updateManual: '宿主未提供安装接口',
+      updateNoTag: '没有可用版本',
       devicesIntro: '上面是汇总里的远程设备，点「连接」在新窗口打开它；下面这台机器的隧道状态、配置与运行日志都放在这里。',
       localSection: '本机',
       remoteSection: '远程设备',
@@ -146,6 +207,21 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
       navDevices: 'Devices',
+      updateUnknown: 'version unknown',
+      updateCheck: 'Check',
+      updateChecking: 'checking…',
+      updateUpToDate: 'up to date',
+      updateAvailable: 'new {tag}',
+      updateApplyRelease: 'Update to release {tag}',
+      updateApplyTag: 'Update to tag {tag}',
+      updateApplyVersion: 'Update to {tag}',
+      updatePartRelease: 'release {tag}',
+      updatePartTag: 'tag {tag}',
+      updateUpdating: 'updating…',
+      updateInstalled: 'installed {tag}, refresh to apply',
+      updateFailed: 'check failed',
+      updateManual: 'host exposes no install API',
+      updateNoTag: 'no version available',
       devicesIntro: 'Remote devices from the registry are listed above; Connect opens one in a new window. This machine\'s tunnel status, configuration and logs are below.',
       localSection: 'This machine',
       remoteSection: 'Remote devices',
@@ -310,6 +386,17 @@ window.__ModuleLoader__.load({
         fontSize: 12,
       },
       hint: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11, lineHeight: 1.5 },
+      versionBadge: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+      versionText: { color: 'var(--dsw-alias-label-secondary)', fontSize: 11 },
+      versionButton: {
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 6,
+        padding: '3px 9px',
+        fontSize: 11,
+        cursor: 'pointer',
+      },
       message: { fontSize: 12, lineHeight: 1.5 },
       logs: {
         margin: 0,
@@ -596,6 +683,143 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /**
+     * 顶部版本与更新：显示当前版本，旁边一个检查按钮；查到新版时给出更新入口。
+     *
+     * 与 dsh-nevstop-lab-flavor 同一套做法：`remote.pluginManager` 读当前版本，GitHub 的
+     * tags/releases 比版本，`installBundle('git+…#tag')` 升级。
+     */
+    function VersionBadge({ t }) {
+      const [current, setCurrent] = useState('')
+      const [latestTag, setLatestTag] = useState('')
+      const [latestRelease, setLatestRelease] = useState('')
+      const [installedTag, setInstalledTag] = useState('')
+      const [status, setStatus] = useState('idle')
+      const [detail, setDetail] = useState('')
+
+      useEffect(() => {
+        let alive = true
+        const read = async () => {
+          const api = pluginManagerApi
+          if (!api || typeof api.listBundles !== 'function') return
+          try {
+            const bundles = unwrapRemoteResult(await api.listBundles())
+            if (!alive || !Array.isArray(bundles)) return
+            const hit = bundles.find((item) => item && item.name === PLUGIN_PACKAGE)
+            if (hit && typeof hit.version === 'string' && hit.version !== '') setCurrent(hit.version)
+          } catch {
+            // 清单不可用时保持空值，显示「版本未知」。
+          }
+        }
+        void read()
+        return () => { alive = false }
+      }, [])
+
+      const newer = (tag) => current !== '' && tag !== '' && compareSemver(parseSemver(tag), parseSemver(current)) > 0
+      const tagNewer = newer(latestTag)
+      const releaseNewer = newer(latestRelease)
+      const same = latestTag !== '' && latestRelease !== '' && compareSemver(parseSemver(latestTag), parseSemver(latestRelease)) === 0
+
+      const check = async () => {
+        setStatus('checking')
+        setDetail('')
+        const read = async (path, pick) => {
+          try {
+            const response = await fetch('https://api.github.com/repos/' + PLUGIN_REPO + path, {
+              headers: { accept: 'application/vnd.github+json' },
+            })
+            if (!response.ok) return { name: '', reason: 'HTTP ' + String(response.status) }
+            return { name: newestVersionName(await response.json(), pick), reason: '' }
+          } catch (error) {
+            return { name: '', reason: error && error.message ? error.message : String(error) }
+          }
+        }
+        const [tagRead, releaseRead] = await Promise.all([
+          read('/tags?per_page=100', (item) => item.name),
+          read('/releases?per_page=60', (item) => (item.draft === true ? '' : item.tag_name)),
+        ])
+        if (tagRead.name === '' && releaseRead.name === '') {
+          setStatus('failed')
+          setDetail(releaseRead.reason || tagRead.reason || t('updateNoTag'))
+          return
+        }
+        setLatestTag(tagRead.name)
+        setLatestRelease(releaseRead.name)
+        const ahead = (tagRead.name !== '' && compareSemver(parseSemver(tagRead.name), parseSemver(current)) > 0)
+          || (releaseRead.name !== '' && compareSemver(parseSemver(releaseRead.name), parseSemver(current)) > 0)
+        setStatus(ahead ? 'newer' : 'current')
+      }
+
+      const apply = async (target) => {
+        const api = pluginManagerApi
+        if (!api || typeof api.installBundle !== 'function') {
+          setStatus('failed')
+          setDetail(t('updateManual'))
+          return
+        }
+        if (target === '') {
+          setStatus('failed')
+          setDetail(t('updateNoTag'))
+          return
+        }
+        setStatus('updating')
+        setDetail('')
+        try {
+          unwrapRemoteResult(await api.installBundle(PLUGIN_GIT_SPEC + '#' + target, { enabled: true }))
+          setInstalledTag(target)
+          setStatus('installed')
+          setDetail(target)
+        } catch (error) {
+          setStatus('failed')
+          setDetail(error && error.message ? error.message : String(error))
+        }
+      }
+
+      // 可更新时给两个入口：release（稳定）与 tag（补丁可能只打 tag 不发 release）；两者同号时只给一个。
+      const options = []
+      if (same) {
+        if (tagNewer || releaseNewer) options.push({ tag: latestTag, label: fill(t('updateApplyVersion'), { tag: latestTag }) })
+      } else {
+        if (releaseNewer) options.push({ tag: latestRelease, label: fill(t('updateApplyRelease'), { tag: latestRelease }) })
+        if (tagNewer) options.push({ tag: latestTag, label: fill(t('updateApplyTag'), { tag: latestTag }) })
+      }
+      const newerParts = []
+      if (same) {
+        if (tagNewer || releaseNewer) newerParts.push(latestTag)
+      } else {
+        if (releaseNewer) newerParts.push(fill(t('updatePartRelease'), { tag: latestRelease }))
+        if (tagNewer) newerParts.push(fill(t('updatePartTag'), { tag: latestTag }))
+      }
+      const available = newerParts.join('、')
+      const base = current === '' ? t('updateUnknown') : 'v' + current
+      const label = status === 'checking' ? base + ' · ' + t('updateChecking')
+        : status === 'updating' ? base + ' · ' + t('updateUpdating')
+          : status === 'current' ? base + ' · ' + t('updateUpToDate')
+            : status === 'installed' ? fill(t('updateInstalled'), { tag: installedTag })
+              : status === 'failed' ? base + ' · ' + t('updateFailed')
+                : available !== '' ? base + ' · ' + fill(t('updateAvailable'), { tag: available })
+                  : base
+      const busy = status === 'checking' || status === 'updating'
+      const showOptions = status !== 'installed' && !busy && options.length > 0
+
+      return h('span', { style: styles.versionBadge },
+        h('span', { style: styles.versionText, title: detail === '' ? label : label + '\n' + detail }, label),
+        h('button', {
+          type: 'button',
+          style: styles.versionButton,
+          disabled: busy,
+          onClick: () => { void check() },
+        }, t('updateCheck')),
+        showOptions
+          ? options.map((option, index) => h('button', {
+              key: 'update-option-' + index,
+              type: 'button',
+              style: styles.versionButton,
+              onClick: () => { void apply(option.tag) },
+            }, option.label))
+          : null)
+    }
+
     function deviceBadge(machine, t) {
       if (machine.stale === true) return { text: `${t('offline')} · ${t('staleHint')}`, style: deviceStyles.badgeOff }
       if (machine.reachable === true) return { text: t('online'), style: deviceStyles.badgeOn }
@@ -772,7 +996,8 @@ window.__ModuleLoader__.load({
           },
           h('path', { d: 'M20 12a8 8 0 1 1-2.34-5.66' }),
           h('path', { d: 'M20 4v5h-5' })),
-          h('span', null, busy ? t('refreshing') : t('refresh')))),
+          h('span', null, busy ? t('refreshing') : t('refresh'))),
+          h(VersionBadge, { t })),
 
         h('div', { style: styles.intro }, t('devicesIntro')),
 
@@ -817,6 +1042,14 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const t = ctx.locale.bind(LOCALE_NS)
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'bridge-tunnel-hub: dictionaries')
+
+        // 版本检查与一键升级需要宿主的插件管理接口；没有它时只显示版本与检查结果。
+        ctx.inject(['remote', 'remote.pluginManager'], (scope) => {
+          const remote = scope.get('remote')
+          const manager = remote !== null && remote !== undefined ? remote.pluginManager : undefined
+          pluginManagerApi = manager !== null && manager !== undefined ? manager : null
+          scope.effect(() => () => { pluginManagerApi = null }, 'bridge-tunnel-hub: plugin manager reference')
+        })
 
         ctx.effect(
           () => ctx.slots.inject('main', () => ctx.slots.register({
