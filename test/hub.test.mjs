@@ -19,7 +19,7 @@ function mdLinePattern(name, url) {
   return new RegExp(`^- \\[${name}\\]\\(${escaped}\\) — \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} [+-]\\d{2}:\\d{2}$`, 'm')
 }
 
-async function withHarness(fn, { machineName = 'pc-a', autoPublish = true } = {}) {
+async function withHarness(fn, { machineName = 'pc-a', autoPublish = true, autoRegisterHostname = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'tunnel-hub-'))
   const logPath = join(directory, 'cloudflared.log')
   const configPath = join(directory, 'config.json')
@@ -41,6 +41,7 @@ async function withHarness(fn, { machineName = 'pc-a', autoPublish = true } = {}
       autoPublish,
       scanIntervalSec: 5,
       heartbeatHours: 4,
+      autoRegisterHostname,
     })
     const state = new LocalState(statePath)
     return new TunnelHub({
@@ -405,4 +406,102 @@ test('心跳时间对齐到本地整点的整数倍', () => {
   assert.equal(msUntilNextAlignedHour(4, at2359), 60_000)
 
   assert.equal(msUntilNextAlignedHour(0, at0840), null)
+})
+
+/** 桥接侧的 JSON 响应替身。 */
+function jsonResponse(body) {
+  return { ok: true, status: 200, async json() { return body } }
+}
+
+test('主机名来源登记关闭时不访问桥接', async () => {
+  await withHarness(async ({ createHub }) => {
+    const calls = []
+    const hub = createHub({
+      fetchImpl: async (url) => {
+        calls.push(String(url))
+        throw new Error('关闭时不应访问桥接')
+      },
+    })
+    await hub.init()
+    assert.equal(hub.origin.enabled, false)
+    assert.equal(hub.origin.registered, false)
+    assert.deepEqual(calls.filter((url) => url.startsWith('http://127.0.0.1')), [])
+  })
+})
+
+test('主机名来源登记开启时写入桥接允许来源', async () => {
+  await withHarness(async ({ createHub, fake }) => {
+    const bridgeCalls = []
+    const fetchImpl = async (url, options) => {
+      const target = String(url)
+      if (!target.startsWith('http://127.0.0.1:3082')) return fake.fetchImpl(url, options)
+      bridgeCalls.push({ url: target, body: options?.body ? JSON.parse(options.body) : null })
+      if (target.endsWith('/__dsh_bridge__/auth-status')) return jsonResponse({ enabled: false })
+      if (target.endsWith('/__dsh_bridge__/loopback-token')) return jsonResponse({ ok: true, adminToken: 'tok' })
+      const method = JSON.parse(options.body).method
+      if (method === 'getStatus') return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: ['http://other:3082'] } } })
+      return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: ['http://other:3082', 'http://host:3082'] } } })
+    }
+    const hub = createHub({ fetchImpl })
+    await hub.init()
+
+    assert.equal(hub.origin.enabled, true)
+    assert.equal(hub.origin.registered, true)
+    assert.equal(hub.origin.changed, true)
+    assert.equal(hub.origin.port, 3082)
+    assert.equal(hub.origin.source, '缺省值')
+    assert.match(hub.origin.desired, /^http:\/\/[a-z0-9.-]+:3082$/)
+    assert.deepEqual(hub.origin.origins, ['http://other:3082', 'http://host:3082'])
+
+    const save = bridgeCalls.find((call) => call.url.endsWith('/dsh-bridge/saveCustomOrigins'))
+    assert.ok(save, '应调用 saveCustomOrigins')
+    assert.deepEqual(save.body.payload, {
+      adminToken: 'tok',
+      origins: ['http://other:3082', hub.origin.desired],
+    })
+  }, { autoRegisterHostname: true })
+})
+
+test('主机名来源登记：端口从 cloudflared 日志嗅探', async () => {
+  await withHarness(async ({ createHub, fake, logPath }) => {
+    const bridgeCalls = []
+    const fetchImpl = async (url, options) => {
+      const target = String(url)
+      if (!target.startsWith('http://127.0.0.1:4567')) return fake.fetchImpl(url, options)
+      bridgeCalls.push(target)
+      if (target.endsWith('/__dsh_bridge__/auth-status')) return jsonResponse({ enabled: false })
+      if (target.endsWith('/__dsh_bridge__/loopback-token')) return jsonResponse({ ok: true, adminToken: 'tok' })
+      const method = JSON.parse(options.body).method
+      if (method === 'getStatus') return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: [] } } })
+      return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: [] } } })
+    }
+    // 端口只写在 cloudflared 的启动行里，配置里没有
+    await writeFile(
+      logPath,
+      'INF |  https://pc-a-first.trycloudflare.com  |\nINF Settings: map[protocol:quic url:http://127.0.0.1:4567]\n',
+      'utf8',
+    )
+    const hub = createHub({ fetchImpl })
+    await hub.init()
+    assert.equal(hub.origin.port, 4567)
+    assert.equal(hub.origin.source, 'cloudflared 日志')
+    assert.equal(hub.origin.registered, true)
+    assert.ok(bridgeCalls.some((url) => url.endsWith('/dsh-bridge/saveCustomOrigins')))
+  }, { autoRegisterHostname: true })
+})
+
+test('主机名来源登记失败时记录原因，且不打断隧道上报', async () => {
+  await withHarness(async ({ createHub, fake }) => {
+    const fetchImpl = async (url, options) => {
+      const target = String(url)
+      if (target.startsWith('http://127.0.0.1:3082')) throw new Error('connect ECONNREFUSED')
+      return fake.fetchImpl(url, options)
+    }
+    const hub = createHub({ fetchImpl })
+    await hub.init()
+    assert.equal(hub.origin.registered, false)
+    assert.match(hub.origin.error, /dsh-bridge 未响应/)
+    // 桥接不可达不应影响隧道地址上报
+    assert.match(fake.readFile('tunnels.md'), mdLinePattern('pc-a', 'https://pc-a-first.trycloudflare.com'))
+  }, { autoRegisterHostname: true })
 })

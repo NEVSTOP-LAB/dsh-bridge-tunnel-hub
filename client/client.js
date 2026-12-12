@@ -120,6 +120,11 @@ window.__ModuleLoader__.load({
       field_manualUrl: '手动地址（兜底）',
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
+      field_autoRegisterHostname: '自动登记主机名来源',
+      originRow: '主机名来源',
+      originRegistered: '已登记 {origin}',
+      originPending: '未登记（等待 dsh-bridge 可访问）',
+      originOff: '已关闭',
       navDevices: '设备',
       updateUnknown: '版本未知',
       updateCheck: '检查更新',
@@ -209,6 +214,11 @@ window.__ModuleLoader__.load({
       field_manualUrl: 'Manual address (fallback)',
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
+      field_autoRegisterHostname: 'Auto-register hostname origin',
+      originRow: 'Hostname origin',
+      originRegistered: 'Registered {origin}',
+      originPending: 'Not registered yet (waiting for dsh-bridge)',
+      originOff: 'Off',
       navDevices: 'Devices',
       updateUnknown: 'version unknown',
       updateCheck: 'Check',
@@ -257,9 +267,11 @@ window.__ModuleLoader__.load({
     const FIELD_ORDER = [
       'machineName', 'gistUrl', 'gistId', 'token',
       'heartbeatHours', 'scanIntervalSec', 'probeTimeoutMs', 'autoPublish',
+      'autoRegisterHostname',
       'manualUrl', 'logPath', 'bridgeConfigPath',
     ]
     const NUMBER_FIELDS = new Set(['heartbeatHours', 'scanIntervalSec', 'probeTimeoutMs'])
+    const BOOLEAN_FIELDS = new Set(['autoPublish', 'autoRegisterHostname'])
 
     async function api(path, options) {
       const response = await fetch(path, {
@@ -454,6 +466,7 @@ window.__ModuleLoader__.load({
         form.machineName = String(status.machine.name)
       }
       form.autoPublish = config.autoPublish !== false
+      form.autoRegisterHostname = config.autoRegisterHostname !== false
       return form
     }
 
@@ -531,7 +544,7 @@ window.__ModuleLoader__.load({
         for (const key of FIELD_ORDER) {
           if (key === 'token' && form.token === '' && config && config.tokenConfigured) continue
           if (key === 'token' && form.token === '') continue
-          if (key === 'autoPublish') patch[key] = Boolean(form[key])
+          if (BOOLEAN_FIELDS.has(key)) patch[key] = Boolean(form[key])
           else if (NUMBER_FIELDS.has(key)) {
             const parsed = Number(form[key])
             if (Number.isFinite(parsed)) patch[key] = parsed
@@ -559,6 +572,12 @@ window.__ModuleLoader__.load({
       const publish = status.publish || {}
       const heartbeat = status.heartbeat || {}
       const gist = status.gist || {}
+      const origin = status.origin || {}
+      const originText = origin.enabled === false
+        ? t('originOff')
+        : (origin.registered && origin.desired
+            ? t('originRegistered').replace('{origin}', origin.desired)
+            : (origin.error ? `${t('originPending')}：${origin.error}` : t('originPending')))
 
       return h('div', { className: 'dsh-hub-page', style: styles.page },
         h('div', { style: styles.sectionTitle }, t('title')),
@@ -583,6 +602,8 @@ window.__ModuleLoader__.load({
             gist.url
               ? h('a', { href: gist.url, target: '_blank', rel: 'noreferrer', style: styles.link }, gist.id || t('openGist'))
               : t('none')),
+          h(ValueRow, { label: t('originRow') },
+            h('span', { style: (!origin.registered && origin.enabled !== false) ? { color: 'var(--dsw-alias-state-error-primary)' } : null }, originText)),
           h('div', { style: styles.actions },
             h('button', {
               type: 'button',
@@ -603,7 +624,7 @@ window.__ModuleLoader__.load({
           h('div', { style: styles.hint }, t('configHint')),
           ...FIELD_ORDER.map((key) => {
             const value = form[key]
-            if (key === 'autoPublish') {
+            if (BOOLEAN_FIELDS.has(key)) {
               return h('label', { key, style: { ...styles.row, cursor: 'pointer' } },
                 h('span', { style: styles.label }, t('field_' + key)),
                 h('input', {
