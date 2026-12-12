@@ -137,7 +137,6 @@ token 的取用顺序：插件设置里的 `token` → 环境变量 `GH_TOKEN` /
 | `manualUrl` | 空 | 读不到日志时手填本机地址 |
 | `heartbeatHours` | 4 | 整点刷新间隔（小时），`0` 关闭 |
 | `autoRegisterHostname` | true | 自动把本机主机名来源登记进 dsh-bridge 的「自定义允许来源」 |
-| `bridgePort` | 0 | dsh-bridge 的代理端口；`0` 用缺省值 3082 |
 
 改机器名后，旧名字那一行会在下一次上报时被删除，不会留下孤儿条目。
 
@@ -145,8 +144,9 @@ token 的取用顺序：插件设置里的 `token` → 环境变量 `GH_TOKEN` /
 
 局域网里 DHCP 会让 IP 一直变，而 dsh-bridge 只把**网卡 IP** 列进允许来源：用 `http://<主机名>:3082` 打开时页面能加载、资源与插件都在，但 WebSocket 升级被拒（`403 Forbidden`），界面一直显示「重新连接中」。主机名不随 DHCP 变化，所以登记一次就能长期用。
 
-`autoRegisterHostname` 默认开启：每轮扫描（启动、定时、整点心跳）把 `http://<本机主机名小写>:<bridgePort>` 并入 dsh-bridge 的「自定义允许来源」，已存在则不重复写。
+`autoRegisterHostname` 默认开启：每轮扫描（启动、定时、整点心跳）把 `http://<本机主机名小写>:<桥接端口>` 并入 dsh-bridge 的「自定义允许来源」，已存在则不重复写。
 
+- **端口不用填**：dsh-bridge 把隧道指向自己，cloudflared 启动行里有 `url:http://127.0.0.1:<端口>`，插件从日志尾部嗅探；再叠加上次成功用的端口与缺省 3082，逐个用 `/__dsh_bridge__/auth-status` 验证（该路径返回 JSON 才算桥接，不会把 DSH 原生端口当成桥接）。换了端口也不用改配置。
 - 写入走 dsh-bridge 自己的 HTTP RPC（`POST /dsh-bridge/saveCustomOrigins`，先经 `/__dsh_bridge__/loopback-token` 领本机管理令牌），**保存即生效**，不需要重启 DSH；直接改 `config.json` 则要等插件重新加载。
 - 浏览器发 `Origin` 时主机名一律小写，dsh-bridge 又按精确字符串比较，所以登记值也写小写——手填大写的同一条不会命中。
 - 只补本机主机名这一条，不动列表里的其他来源；关掉开关即停止登记，已登记的那条保留（可在 dsh-bridge 面板里删）。

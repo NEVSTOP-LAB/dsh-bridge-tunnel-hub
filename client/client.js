@@ -121,7 +121,6 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared 日志路径',
       field_bridgeConfigPath: 'dsh-bridge 配置路径',
       field_autoRegisterHostname: '自动登记主机名来源',
-      field_bridgePort: 'dsh-bridge 端口（0 = 3082）',
       originRow: '主机名来源',
       originRegistered: '已登记 {origin}',
       originPending: '未登记（等待 dsh-bridge 可访问）',
@@ -216,7 +215,6 @@ window.__ModuleLoader__.load({
       field_logPath: 'cloudflared log path',
       field_bridgeConfigPath: 'dsh-bridge config path',
       field_autoRegisterHostname: 'Auto-register hostname origin',
-      field_bridgePort: 'dsh-bridge port (0 = 3082)',
       originRow: 'Hostname origin',
       originRegistered: 'Registered {origin}',
       originPending: 'Not registered yet (waiting for dsh-bridge)',
@@ -269,10 +267,10 @@ window.__ModuleLoader__.load({
     const FIELD_ORDER = [
       'machineName', 'gistUrl', 'gistId', 'token',
       'heartbeatHours', 'scanIntervalSec', 'probeTimeoutMs', 'autoPublish',
-      'autoRegisterHostname', 'bridgePort',
+      'autoRegisterHostname',
       'manualUrl', 'logPath', 'bridgeConfigPath',
     ]
-    const NUMBER_FIELDS = new Set(['heartbeatHours', 'scanIntervalSec', 'probeTimeoutMs', 'bridgePort'])
+    const NUMBER_FIELDS = new Set(['heartbeatHours', 'scanIntervalSec', 'probeTimeoutMs'])
     const BOOLEAN_FIELDS = new Set(['autoPublish', 'autoRegisterHostname'])
 
     async function api(path, options) {

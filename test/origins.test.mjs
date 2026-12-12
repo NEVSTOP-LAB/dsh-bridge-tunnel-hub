@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import {
   DEFAULT_BRIDGE_PORT,
+  bridgePortCandidates,
+  bridgePortFromLog,
   callBridgeRpc,
   fetchAdminToken,
   hostnameOrigin,
   mergeOrigin,
   normalizeHostname,
   normalizeOrigin,
+  probeBridge,
+  readBridgePortHint,
   readCustomOrigins,
   registerHostnameOrigin,
 } from '../lib/origins.js'
@@ -191,4 +198,55 @@ test('登记来源：桥接拒绝保存时把原因带出来', async () => {
 
 test('缺省端口与 dsh-bridge 保持一致', () => {
   assert.equal(DEFAULT_BRIDGE_PORT, 3082)
+})
+
+test('从 cloudflared 日志取桥接端口：取最后一次回环 url', () => {
+  const text = [
+    'INF Settings: map[protocol:quic url:http://127.0.0.1:3082]',
+    'INF Settings: map[protocol:quic url:https://example.com:8443]',
+    'INF Settings: map[protocol:quic url:http://localhost:4567]',
+  ].join('\n')
+  assert.equal(bridgePortFromLog(text), 4567)
+  // 只有公网地址时不算本机桥接
+  assert.equal(bridgePortFromLog('INF Settings: map[url:https://a.trycloudflare.com]'), 0)
+  assert.equal(bridgePortFromLog(''), 0)
+  assert.equal(bridgePortFromLog(undefined), 0)
+})
+
+test('从日志尾部嗅探端口：文件缺失时为 0', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'origins-log-'))
+  try {
+    const logPath = join(directory, 'cloudflared.log')
+    await writeFile(logPath, 'INF Settings: map[url:http://127.0.0.1:3082]\n', 'utf8')
+    assert.equal(await readBridgePortHint({ logPath }), 3082)
+    assert.equal(await readBridgePortHint({ logPath: join(directory, 'missing.log') }), 0)
+    assert.equal(await readBridgePortHint({}), 0)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('候选端口：缓存 → 日志 → 缺省，去重且丢弃非法值', () => {
+  assert.deepEqual(bridgePortCandidates({ cached: '3082', fromLog: 3082 }), [{ port: 3082, source: '缓存' }])
+  assert.deepEqual(bridgePortCandidates({ fromLog: 4000 }), [
+    { port: 4000, source: 'cloudflared 日志' },
+    { port: 3082, source: '缺省值' },
+  ])
+  assert.deepEqual(bridgePortCandidates({ cached: 'abc', fromLog: -1 }), [{ port: 3082, source: '缺省值' }])
+  assert.deepEqual(bridgePortCandidates({ cached: 70000, fromLog: 3082 }), [{ port: 3082, source: 'cloudflared 日志' }])
+})
+
+test('端口探测：只有返回 JSON 的端口才算桥接', async () => {
+  const ok = createFetch([{ json: { enabled: false } }])
+  assert.equal(await probeBridge({ baseUrl: 'http://127.0.0.1:3082', fetchImpl: ok.fetchImpl }), true)
+  assert.equal(ok.calls[0].url, 'http://127.0.0.1:3082/__dsh_bridge__/auth-status')
+
+  const notFound = createFetch([{ status: 404, json: {} }])
+  assert.equal(await probeBridge({ baseUrl: 'http://127.0.0.1:3082', fetchImpl: notFound.fetchImpl }), false)
+
+  const html = createFetch([{ json: new Error('Unexpected token <') }])
+  assert.equal(await probeBridge({ baseUrl: 'http://127.0.0.1:3082', fetchImpl: html.fetchImpl }), false)
+
+  const refused = createFetch([new Error('connect ECONNREFUSED')])
+  assert.equal(await probeBridge({ baseUrl: 'http://127.0.0.1:3082', fetchImpl: refused.fetchImpl }), false)
 })

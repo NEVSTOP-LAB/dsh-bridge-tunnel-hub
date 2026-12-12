@@ -436,6 +436,7 @@ test('主机名来源登记开启时写入桥接允许来源', async () => {
       const target = String(url)
       if (!target.startsWith('http://127.0.0.1:3082')) return fake.fetchImpl(url, options)
       bridgeCalls.push({ url: target, body: options?.body ? JSON.parse(options.body) : null })
+      if (target.endsWith('/__dsh_bridge__/auth-status')) return jsonResponse({ enabled: false })
       if (target.endsWith('/__dsh_bridge__/loopback-token')) return jsonResponse({ ok: true, adminToken: 'tok' })
       const method = JSON.parse(options.body).method
       if (method === 'getStatus') return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: ['http://other:3082'] } } })
@@ -447,6 +448,8 @@ test('主机名来源登记开启时写入桥接允许来源', async () => {
     assert.equal(hub.origin.enabled, true)
     assert.equal(hub.origin.registered, true)
     assert.equal(hub.origin.changed, true)
+    assert.equal(hub.origin.port, 3082)
+    assert.equal(hub.origin.source, '缺省值')
     assert.match(hub.origin.desired, /^http:\/\/[a-z0-9.-]+:3082$/)
     assert.deepEqual(hub.origin.origins, ['http://other:3082', 'http://host:3082'])
 
@@ -456,6 +459,34 @@ test('主机名来源登记开启时写入桥接允许来源', async () => {
       adminToken: 'tok',
       origins: ['http://other:3082', hub.origin.desired],
     })
+  }, { autoRegisterHostname: true })
+})
+
+test('主机名来源登记：端口从 cloudflared 日志嗅探', async () => {
+  await withHarness(async ({ createHub, fake, logPath }) => {
+    const bridgeCalls = []
+    const fetchImpl = async (url, options) => {
+      const target = String(url)
+      if (!target.startsWith('http://127.0.0.1:4567')) return fake.fetchImpl(url, options)
+      bridgeCalls.push(target)
+      if (target.endsWith('/__dsh_bridge__/auth-status')) return jsonResponse({ enabled: false })
+      if (target.endsWith('/__dsh_bridge__/loopback-token')) return jsonResponse({ ok: true, adminToken: 'tok' })
+      const method = JSON.parse(options.body).method
+      if (method === 'getStatus') return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: [] } } })
+      return jsonResponse({ type: 'server-response', result: { ok: true, value: { customOrigins: [] } } })
+    }
+    // 端口只写在 cloudflared 的启动行里，配置里没有
+    await writeFile(
+      logPath,
+      'INF |  https://pc-a-first.trycloudflare.com  |\nINF Settings: map[protocol:quic url:http://127.0.0.1:4567]\n',
+      'utf8',
+    )
+    const hub = createHub({ fetchImpl })
+    await hub.init()
+    assert.equal(hub.origin.port, 4567)
+    assert.equal(hub.origin.source, 'cloudflared 日志')
+    assert.equal(hub.origin.registered, true)
+    assert.ok(bridgeCalls.some((url) => url.endsWith('/dsh-bridge/saveCustomOrigins')))
   }, { autoRegisterHostname: true })
 })
 

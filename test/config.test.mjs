@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DEFAULT_CONFIG, MAX_PORT, MAX_PROBE_TIMEOUT_MS, MIN_SCAN_INTERVAL_SEC, normalizeConfig } from '../lib/config.js'
+import { DEFAULT_CONFIG, MAX_PROBE_TIMEOUT_MS, MIN_SCAN_INTERVAL_SEC, normalizeConfig } from '../lib/config.js'
 
 test('空配置得到全部默认值', () => {
   assert.deepEqual(normalizeConfig({}), { ...DEFAULT_CONFIG })
@@ -41,10 +41,3 @@ test('主机名来源登记默认开启，只有显式 false 才关闭', () => {
   assert.equal(normalizeConfig({ autoRegisterHostname: 'no' }).autoRegisterHostname, true)
 })
 
-test('桥接端口：0 表示用缺省值，其余夹到合法区间', () => {
-  assert.equal(normalizeConfig({}).bridgePort, 0)
-  assert.equal(normalizeConfig({ bridgePort: 3082 }).bridgePort, 3082)
-  assert.equal(normalizeConfig({ bridgePort: 70000 }).bridgePort, MAX_PORT)
-  assert.equal(normalizeConfig({ bridgePort: -1 }).bridgePort, 0)
-  assert.equal(normalizeConfig({ bridgePort: 'abc' }).bridgePort, 0)
-})
