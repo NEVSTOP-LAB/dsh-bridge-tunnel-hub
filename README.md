@@ -17,6 +17,8 @@ dsh-bridge 默认的 Cloudflare 免登录临时隧道每次重启都会换一个
 
 此外每 4 小时整点做一次同样的采集与探活，只刷新"最后在线时间"——超过间隔没刷新的机器就说明可能离线了。
 
+同时把本机主机名来源登记进 dsh-bridge 的「自定义允许来源」，局域网里 DHCP 换 IP 后仍可用 `http://<主机名>:<端口>` 直接访问（见[主机名来源](#主机名来源)）。
+
 ## 安装
 
 ```powershell
@@ -134,8 +136,21 @@ token 的取用顺序：插件设置里的 `token` → 环境变量 `GH_TOKEN` /
 | `autoPublish` | true | 关掉后只采集不上报，`tunnel_publish` 仍可手动写 |
 | `manualUrl` | 空 | 读不到日志时手填本机地址 |
 | `heartbeatHours` | 4 | 整点刷新间隔（小时），`0` 关闭 |
+| `autoRegisterHostname` | true | 自动把本机主机名来源登记进 dsh-bridge 的「自定义允许来源」 |
+| `bridgePort` | 0 | dsh-bridge 的代理端口；`0` 用缺省值 3082 |
 
 改机器名后，旧名字那一行会在下一次上报时被删除，不会留下孤儿条目。
+
+## 主机名来源
+
+局域网里 DHCP 会让 IP 一直变，而 dsh-bridge 只把**网卡 IP** 列进允许来源：用 `http://<主机名>:3082` 打开时页面能加载、资源与插件都在，但 WebSocket 升级被拒（`403 Forbidden`），界面一直显示「重新连接中」。主机名不随 DHCP 变化，所以登记一次就能长期用。
+
+`autoRegisterHostname` 默认开启：每轮扫描（启动、定时、整点心跳）把 `http://<本机主机名小写>:<bridgePort>` 并入 dsh-bridge 的「自定义允许来源」，已存在则不重复写。
+
+- 写入走 dsh-bridge 自己的 HTTP RPC（`POST /dsh-bridge/saveCustomOrigins`，先经 `/__dsh_bridge__/loopback-token` 领本机管理令牌），**保存即生效**，不需要重启 DSH；直接改 `config.json` 则要等插件重新加载。
+- 浏览器发 `Origin` 时主机名一律小写，dsh-bridge 又按精确字符串比较，所以登记值也写小写——手填大写的同一条不会命中。
+- 只补本机主机名这一条，不动列表里的其他来源；关掉开关即停止登记，已登记的那条保留（可在 dsh-bridge 面板里删）。
+- 桥接没开、或从未设置过任何密码（dsh-bridge 对敏感配置要求先设密码）时登记失败，失败原因显示在设备页「主机名来源」一行，下一轮扫描自动重试。
 
 ## 采集规则
 
@@ -173,6 +188,7 @@ token 的取用顺序：插件设置里的 `token` → 环境变量 `GH_TOKEN` /
 | 左侧栏没有「设备」入口 | 插件是旧版本，或装好后没重启 DSH；`main` / `sidebar.panellist` 槽位由宿主提供 |
 | 「免密…」按钮不出现 | 当前页面不是本机直连（经隧道或局域网访问），或该行是本机 |
 | 保存免密时提示 token 不正确 | 对方重置过免密 Token，或有访问密码但没开扫码免密；重新复制「免密链接」再保存 |
+| 页面能打开、资源与插件正常，但一直显示「重新连接中」 | 用主机名访问时该来源不在 dsh-bridge 的允许列表，WebSocket 升级被拒（`403`）。开着 `autoRegisterHostname` 等一轮扫描，或直接用 dsh-bridge 面板给出的 IP 地址；设备页「主机名来源」一行会写出失败原因 |
 
 ## 开发
 
