@@ -63,45 +63,6 @@ jobs:
         dsh: ${{ fromJson(needs.prepare.outputs.versions) }}
     steps:
       - uses: actions/checkout@v4
-      # job 级 env 不能用 runner 上下文，DSH_HOME 只能在 step 里导出
-      - name: Set DSH_HOME
-        run: echo "DSH_HOME=$RUNNER_TEMP/dsh-home" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
+      - uses: NEVSTOP-LAB/dsh-compat-action@v1
         with:
-          node-version: '24'
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-
-      # 只缓存包缓存，不缓存 DSH_HOME：profile 里装着本次构建的插件，缓存它会留下旧 tarball
-      - name: Cache DSH packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.npm
-            ~/.cache/pnpm
-          key: dsh-${{ matrix.dsh }}-${{ hashFiles('package.json') }}
-          restore-keys: |
-            dsh-${{ matrix.dsh }}-
-
-      - name: Pack the plugin
-        run: |
-          mkdir -p dist
-          npm pack --pack-destination dist
-
-      - name: Install into a DSH profile
-        # 绝对路径：相对 tarball 路径会被 pnpm 当成 git 依赖去 ls-remote
-        run: |
-          tarball=$(ls "$PWD"/dist/*.tgz)
-          npx -y @deepseek-ai/dsh@${{ matrix.dsh }} plugin --profile compat add "$tarball"
-
-      - name: Compose the profile (bundle patch)
-        run: |
-          npx -y @deepseek-ai/dsh@${{ matrix.dsh }} --profile compat --dump-config | tee composed.yml
-          grep -q "$(node -p "require('./package.json').name")" composed.yml
-
-      - name: Import the entry from the profile
-        run: |
-          name=$(node -p "require('./package.json').name")
-          cd "$DSH_HOME/profiles/compat"
-          PLUGIN_NAME="$name" node --input-type=module -e "await import(process.env.PLUGIN_NAME)"
+          dsh-version: ${{ matrix.dsh }}
