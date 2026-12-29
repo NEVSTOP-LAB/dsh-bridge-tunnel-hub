@@ -3,6 +3,8 @@
 
 # dsh-bridge-tunnel-hub
 
+[![DSH compatibility](https://github.com/NEVSTOP-LAB/dsh-bridge-tunnel-hub/actions/workflows/dsh-compat.yml/badge.svg)](https://github.com/NEVSTOP-LAB/dsh-bridge-tunnel-hub/actions/workflows/dsh-compat.yml)
+
 把每台机器上 [dsh-bridge](https://github.com/wenbin-wb/dsh-bridge) 的公网隧道地址汇总到一个 secret Gist：地址变了自动更新，每 4 小时整点刷新一次在线状态，任何一台机器随时查得到。
 
 ## 解决什么问题
