@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> 不再维护，已经转向 frp + nginx + 服务器的方案，见 https://github.com/NEVSTOP-LAB/dsh-nevstop-lab-flavor
+
+
 # dsh-bridge-tunnel-hub
 
 [![DSH compatible: 0.2.2-rc.5 | 0.3.0-rc.5 | 0.4.0-rc.1](assets/dsh-compat.svg)](https://github.com/NEVSTOP-LAB/dsh-bridge-tunnel-hub/actions/workflows/dsh-compat.yml)
